@@ -21,6 +21,7 @@ const ui = {
   resultSha: null,      // which received result is currently displayed
   resultUrl: null,
   transient: null,      // {message, until} for errors caused by a click
+  micError: null,       // why the microphone could not be opened (stays until fixed)
   connectionLost: false,
 };
 
@@ -79,6 +80,7 @@ function flashError(message) {
 function renderBanner(receiver, sender) {
   let message = null, kind = "bad";
   if (ui.connectionLost) message = "Lost connection to the SonicShare app. Is app.py still running?";
+  else if (ui.micError) message = ui.micError;
   else if (ui.transient && ui.transient.until > Date.now()) message = ui.transient.message;
   else if (receiver && receiver.state === "error") message = `Microphone: ${receiver.error}`;
   else if (sender && sender.state === "error") message = `Speaker: ${sender.error}`;
@@ -297,25 +299,159 @@ function renderSender(s) {
 
 // ------------------------------------------------------------------ receive
 
-$("rx-toggle").addEventListener("click", async () => {
-  const listening = ["listening", "receiving"].includes(ui.receiverState);
-  try {
-    if (listening) {
-      await api("/api/receive/stop", { method: "POST" });
-    } else {
-      clearResult();
-      await api("/api/receive/start", { method: "POST" });
+// The microphone is opened by the browser (which asks the user for permission)
+// and the raw samples are streamed to the local server, which decodes them.
+
+const capture = { stream: null, ctx: null, node: null, queue: [], sending: false };
+
+const MIC_CONSTRAINTS = {
+  audio: {
+    channelCount: 1,
+    // Voice-call processing would treat the data tones as noise and remove them.
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+  },
+};
+
+function micErrorMessage(err) {
+  const name = err && err.name;
+  const text = String((err && err.message) || "");
+  if (name === "NotAllowedError" || name === "SecurityError") {
+    if (/system/i.test(text)) {
+      return "macOS is blocking this browser from using the microphone. Open System Settings → Privacy & " +
+        "Security → Microphone, switch on your browser, then reload this page.";
     }
-    poll();
-  } catch (e) {
-    flashError(e.message);
+    return "Microphone access was denied. Click the microphone (or lock) icon in the address bar, choose " +
+      "Allow, then press the microphone button again.";
+  }
+  if (name === "NotFoundError" || name === "OverconstrainedError") return "No microphone was found. Connect one and try again.";
+  if (name === "NotReadableError") {
+    return "The microphone could not be started: another app may be using it, or macOS is blocking the browser " +
+      "(System Settings → Privacy & Security → Microphone).";
+  }
+  return `Could not start the microphone: ${text || name || "unknown error"}`;
+}
+
+async function startListening() {
+  ui.micError = null;
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    ui.micError = "This browser only allows the microphone on secure pages. Open SonicShare at " +
+      "http://127.0.0.1:8765 or http://localhost:8765.";
+    renderBanner();
+    return;
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS); // ← permission popup
+  } catch (err) {
+    ui.micError = micErrorMessage(err);
+    renderBanner();
+    refreshMicPermission();
+    return;
+  }
+  try {
+    let ctx;
+    try { ctx = new AudioContext({ sampleRate: 48000 }); } catch { ctx = new AudioContext(); }
+    await ctx.audioWorklet.addModule("/mic-worklet.js");
+    await ctx.resume();
+    const source = ctx.createMediaStreamSource(stream);
+    const node = new AudioWorkletNode(ctx, "sonicshare-capture", {
+      processorOptions: { blockSize: Math.round(ctx.sampleRate / 10) }, // 100 ms blocks
+    });
+    const mute = ctx.createGain();
+    mute.gain.value = 0; // keeps the graph running without playing the mic back out loud
+    source.connect(node).connect(mute).connect(ctx.destination);
+    Object.assign(capture, { stream, ctx, node, queue: [], sending: false });
+    await api(`/api/receive/start?rate=${ctx.sampleRate}`, { method: "POST" });
+    node.port.onmessage = (e) => sendAudio(e.data);
+    // If the user revokes permission or unplugs the mic, the track ends.
+    stream.getAudioTracks()[0].addEventListener("ended", () => {
+      ui.micError = "The microphone was disconnected or its permission was revoked.";
+      stopListening();
+    });
+  } catch (err) {
+    stopCapture();
+    flashError(`Could not start listening: ${err.message}`);
+  }
+  refreshMicPermission();
+  poll();
+}
+
+function sendAudio(block) {
+  if (!capture.node) return;
+  capture.queue.push(block);
+  if (capture.queue.length > 50) capture.queue.splice(0, capture.queue.length - 50); // >5 s behind: drop oldest
+  pumpAudio();
+}
+
+async function pumpAudio() {
+  if (capture.sending) return;
+  capture.sending = true;
+  try {
+    while (capture.queue.length && capture.node) {
+      const block = capture.queue.shift();
+      const res = await fetch("/api/receive/audio", {
+        method: "POST",
+        headers: { "X-SonicShare": "1", "Content-Type": "application/octet-stream" },
+        body: block,
+      });
+      if (res.status === 409) { stopCapture(); break; } // server is no longer listening
+    }
+  } catch {
+    stopCapture();
+  } finally {
+    capture.sending = false;
+  }
+}
+
+function stopCapture() {
+  if (capture.node) { capture.node.port.onmessage = null; capture.node.disconnect(); }
+  if (capture.stream) capture.stream.getTracks().forEach((t) => t.stop()); // turns the browser's mic indicator off
+  if (capture.ctx) capture.ctx.close().catch(() => {});
+  Object.assign(capture, { stream: null, ctx: null, node: null, queue: [] });
+}
+
+async function stopListening() {
+  stopCapture();
+  try { await api("/api/receive/stop", { method: "POST" }); } catch (e) { flashError(e.message); }
+  poll();
+}
+
+$("rx-toggle").addEventListener("click", async () => {
+  const listening = ["listening", "receiving"].includes(ui.receiverState) || capture.node;
+  if (listening) {
+    await stopListening();
+  } else {
+    clearResult();
+    await startListening();
   }
 });
 
 $("res-again").addEventListener("click", async () => {
   clearResult();
-  try { await api("/api/receive/start", { method: "POST" }); poll(); } catch (e) { flashError(e.message); }
+  await startListening();
 });
+
+// Show whether the browser will ask, has been allowed, or is blocked.
+let micPermission = null;
+async function refreshMicPermission() {
+  const el = $("mic-perm");
+  try {
+    micPermission = micPermission || await navigator.permissions.query({ name: "microphone" });
+    micPermission.onchange = () => { refreshMicPermission(); if (micPermission.state === "granted") { ui.micError = null; renderBanner(); } };
+  } catch {
+    el.hidden = true; // this browser cannot report it
+    return;
+  }
+  const text = {
+    granted: ["ok", "✓ Microphone access allowed"],
+    prompt: ["ask", "Your browser will ask for microphone access"],
+    denied: ["blocked", "✗ Microphone blocked: allow it from the icon in the address bar"],
+  }[micPermission.state];
+  el.hidden = !text;
+  if (text) { el.className = `mic-perm ${text[0]}`; el.textContent = text[1]; }
+}
 
 function clearResult() {
   ui.resultSha = null;
@@ -337,6 +473,8 @@ const LOG_ICON = { ok: "✓", error: "✗", warn: "!", signal: "◉", info: "i",
 function renderReceiver(r) {
   ui.receiverState = r.state;
   const active = ["listening", "receiving"].includes(r.state);
+  // Session over (complete, stopped, error): release the microphone.
+  if (!active && capture.node) stopCapture();
   const card = document.querySelector(".listen-card");
   card.classList.toggle("listening", active);
   card.classList.toggle("receiving", r.state === "receiving");
@@ -496,4 +634,5 @@ async function poll() {
 
 setMode(location.hash === "#receive" ? "receive" : "send");
 renderSettingsSummary();
+refreshMicPermission();
 poll();

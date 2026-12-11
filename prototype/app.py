@@ -2,12 +2,14 @@
 """SonicShare app: a browser UI for sending and receiving images over sound.
 
 Starts a small local web server (Python standard library only) and opens the UI
-in your browser. Audio goes through this computer's speaker and microphone.
-Nothing is sent over the network: the server only listens on 127.0.0.1.
+in your browser. The sender plays through this computer's speaker. The receiver
+uses the microphone *through the browser*, which asks for permission; the page
+streams the raw samples to this server, which decodes them. Nothing leaves this
+computer except sound: the server only listens on 127.0.0.1.
 
     python app.py                 # open http://127.0.0.1:8765
     python app.py --port 9000 --no-browser
-    python app.py --input-device 2 --output-device 3
+    python app.py --output-device 3
 """
 
 from __future__ import annotations
@@ -15,6 +17,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+
+import numpy as np
 import threading
 import webbrowser
 from http import HTTPStatus
@@ -23,7 +27,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from sonicshare.config import ConfigError, ModemConfig
-from sonicshare.services import ReceiverService, SenderService, estimate_airtime, sniff_mime
+from sonicshare.services import PushMicrophone, ReceiverService, SenderService, estimate_airtime, sniff_mime
 from sonicshare.transport import DEFAULT_CHUNK
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -31,6 +35,7 @@ STATIC = {  # whitelist: URL path -> (file, content type)
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/mic-worklet.js": ("mic-worklet.js", "text/javascript; charset=utf-8"),
     "/favicon.svg": ("favicon.svg", "image/svg+xml"),
 }
 MAX_SEND_BYTES = 64 * 1024  # ~3.6 h at the default speed; the UI warns long before this
@@ -43,10 +48,18 @@ TONE_PLANS = {
 }
 
 
+BROWSER_SILENCE_MESSAGE = (
+    "The microphone is sending pure silence. Check that the right microphone is selected "
+    "(click the microphone icon in the address bar) and that it is not muted."
+)
+BROWSER_IDLE_TIMEOUT = 4.0  # seconds without audio from the page before giving up
+
+
 class AppState:
-    def __init__(self, input_device: int | None, output_device: int | None):
+    def __init__(self, output_device: int | None = None):
         self.sender = SenderService(device=output_device)
-        self.receiver = ReceiverService(device=input_device)
+        self.receiver = ReceiverService()
+        self.browser_mic: PushMicrophone | None = None  # audio source of the current session
         self.settings = {"baud": "50", "tones": "1000,2000"}
         self.lock = threading.Lock()
 
@@ -149,9 +162,33 @@ class Handler(BaseHTTPRequestHandler):
                 app.sender.cancel()
                 return self._json(app.sender.status())
             if url.path == "/api/receive/start":
-                return self._json(app.receiver.start(app.config()))
+                # The page has microphone permission and is about to stream audio.
+                try:
+                    rate = int(parse_qs(url.query).get("rate", ["48000"])[0])
+                except ValueError:
+                    return self._error(HTTPStatus.BAD_REQUEST, "rate must be an integer")
+                if not 8000 <= rate <= 192_000:
+                    return self._error(HTTPStatus.BAD_REQUEST, "unsupported sample rate")
+                cfg = app.config().with_sample_rate(rate)  # ConfigError if the tones don't fit
+                mic = PushMicrophone()
+                status = app.receiver.start(
+                    cfg, mic, source="browser", silence_message=BROWSER_SILENCE_MESSAGE,
+                    idle_timeout=BROWSER_IDLE_TIMEOUT, replace=True,
+                )
+                app.browser_mic = mic
+                return self._json(status)
+            if url.path == "/api/receive/audio":
+                # One block of float32 little-endian mono samples from the page.
+                mic = app.browser_mic
+                if mic is None or not app.receiver.busy:
+                    return self._error(HTTPStatus.CONFLICT, "not listening")
+                if len(body) % 4:
+                    return self._error(HTTPStatus.BAD_REQUEST, "audio must be float32 samples")
+                mic.push(np.frombuffer(body, dtype="<f4").copy())
+                return self._send(HTTPStatus.NO_CONTENT, b"", "text/plain")
             if url.path == "/api/receive/stop":
                 app.receiver.stop()
+                app.browser_mic = None
                 return self._json(app.receiver.status())
             if url.path == "/api/settings":
                 if app.sender.busy or app.receiver.busy:
@@ -180,12 +217,12 @@ def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--no-browser", action="store_true", help="don't open the browser automatically")
-    p.add_argument("--input-device", type=int, default=None, help="microphone index (receiver.py --list-devices)")
-    p.add_argument("--output-device", type=int, default=None, help="speaker index")
+    p.add_argument("--output-device", type=int, default=None,
+                   help="speaker index (receiver.py --list-devices); the microphone is chosen in the browser")
     args = p.parse_args()
 
     try:
-        server = make_server(args.port, AppState(args.input_device, args.output_device))
+        server = make_server(args.port, AppState(args.output_device))
     except OSError as exc:
         print(f"error: cannot start on port {args.port}: {exc} (try --port 9000)", file=sys.stderr)
         return 1

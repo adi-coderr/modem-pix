@@ -90,20 +90,28 @@ It opens http://127.0.0.1:8765 in your browser.
 * **Send**: pick an image and choose how big a copy to send (each choice shows its
   size and estimated time), then press *Start transmission*. Progress, the current
   packet and time remaining are shown, and you can cancel.
-* **Receive**: press the microphone. You'll see the input level, whether a signal is
-  being decoded, packets received, corrupted and missing, signal quality, and an
-  activity log. When everything arrives, the image is shown with its SHA-256 and a
-  *Save image* button.
+* **Receive**: press the microphone. **Your browser asks for microphone permission.**
+  Click *Allow*. You'll see the input level, whether a signal is being decoded,
+  packets received, corrupted and missing, signal quality, and an activity log.
+  When everything arrives, the image is shown with its SHA-256 and a *Save image*
+  button, and the browser releases the microphone.
+
+  The page captures the mic with the browser's voice processing (echo cancellation,
+  noise suppression, auto-gain) switched off, because it would damage the data tones.
+  It streams the raw audio to the local `app.py`, which decodes it. If permission is
+  denied, the page explains how to allow it. If macOS blocks the browser itself,
+  enable your browser under System Settings → Privacy & Security → Microphone.
 * **Settings** (top right): speed and tone pair. Both devices must match.
 
 To try it on one Mac, open the page in two browser windows, one on *Receive*
 (start it first) and one on *Send*. On another computer, run `app.py` there too.
 The server only listens on `127.0.0.1`; audio is the only thing that leaves the
-machine. If the mic level stays empty, give your terminal app microphone access
-(System Settings → Privacy & Security → Microphone) and restart `app.py`.
+machine. Always open the app at `http://127.0.0.1:…` or `http://localhost:…`:
+browsers only allow microphone access on those addresses or on HTTPS.
 
-Options (e.g. `./start.sh --port 9000`): `--port 9000`, `--no-browser`, `--input-device N`, `--output-device N`
-(device numbers come from `python receiver.py --list-devices`).
+Options (e.g. `./start.sh --port 9000`): `--port 9000`, `--no-browser`, `--output-device N`
+(speaker number from `python receiver.py --list-devices`; the microphone is picked in
+the browser via the icon in the address bar).
 
 ## Running Phase 1 from the command line
 

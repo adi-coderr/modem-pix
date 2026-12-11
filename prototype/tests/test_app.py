@@ -12,7 +12,7 @@ import app as webapp
 from sonicshare.channel import ChannelModel
 from sonicshare.config import ModemConfig
 from sonicshare.modem import Modulator
-from sonicshare.services import ReceiverService, SenderService, estimate_airtime, sniff_mime
+from sonicshare.services import PushMicrophone, ReceiverService, SenderService, estimate_airtime, sniff_mime
 from sonicshare.transport import packetize
 
 
@@ -126,7 +126,7 @@ def test_receiver_warns_on_silent_microphone():
 
 @pytest.fixture
 def server():
-    state = webapp.AppState(None, None)
+    state = webapp.AppState()
     state.sender = SenderService(player_factory=FakePlayer)
     srv = webapp.make_server(0, state)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -173,3 +173,68 @@ def test_http_send_and_settings(server):
     assert request(port, "POST", "/api/settings", json.dumps({"baud": "7", "tones": "x"}), h)[0] == 400
     big = bytes(webapp.MAX_SEND_BYTES + 1)
     assert request(port, "POST", "/api/send", big, h)[0] == 413
+
+
+# ------------------------------------------------------- browser microphone path
+
+
+def simulated_audio(data, seed=0):
+    cfg = ModemConfig()
+    frames = [p.encode() for p in packetize(data, 9, 64)]
+    tx = Modulator(cfg).transmission(frames)[0]
+    return ChannelModel(snr_db=15, reverb_t60=0.3, seed=seed).apply(tx, cfg.sample_rate)
+
+
+def test_receiver_with_pushed_audio():
+    cfg = ModemConfig()
+    mic = PushMicrophone()
+    svc = ReceiverService()
+    svc.start(cfg, mic, source="browser", idle_timeout=5)
+    assert svc.status()["source"] == "browser"
+    audio = simulated_audio(PNG)
+    for i in range(0, len(audio), 4800):
+        mic.push(audio[i : i + 4800])
+    assert wait_for(lambda: svc.status()["state"] == "complete")
+    assert svc.data() == PNG
+
+
+def test_receiver_gives_up_when_pushed_audio_stops():
+    svc = ReceiverService()
+    svc.start(ModemConfig(), PushMicrophone(), idle_timeout=0.5)
+    assert wait_for(lambda: svc.status()["state"] == "error", timeout=5)
+    assert "No audio" in svc.status()["error"]
+
+
+def test_start_replaces_running_session():
+    svc = ReceiverService()
+    svc.start(ModemConfig(), PushMicrophone())
+    with pytest.raises(RuntimeError):
+        svc.start(ModemConfig(), PushMicrophone())
+    svc.start(ModemConfig(), PushMicrophone(), replace=True)
+    assert svc.status()["state"] == "listening"
+    svc.stop()
+
+
+def test_http_browser_audio_flow(server):
+    port, state = server
+    h = {"X-SonicShare": "1"}
+    # Audio before listening is refused.
+    assert request(port, "POST", "/api/receive/audio", bytes(16), h)[0] == 409
+    assert request(port, "POST", "/api/receive/start?rate=1000", None, h)[0] == 400
+    status, body = request(port, "POST", "/api/receive/start?rate=48000", None, h)
+    assert status == 200 and json.loads(body)["source"] == "browser"
+    assert request(port, "POST", "/api/receive/audio", bytes(3), h)[0] == 400  # not float32
+    audio = simulated_audio(PNG, seed=4).astype("<f4")
+    for i in range(0, len(audio), 4800):
+        code = request(port, "POST", "/api/receive/audio", audio[i : i + 4800].tobytes(), h)[0]
+        if code == 409:  # transfer finished, session closed: the page stops streaming here
+            break
+        assert code == 204
+    assert wait_for(lambda: state.receiver.status()["state"] == "complete")
+    status, data = request(port, "GET", "/api/receive/data")
+    assert status == 200 and data == PNG
+    # A reloaded page can start a new session even if the old one never stopped.
+    assert request(port, "POST", "/api/receive/start?rate=44100", None, h)[0] == 200
+    assert request(port, "POST", "/api/receive/start?rate=44100", None, h)[0] == 200
+    request(port, "POST", "/api/receive/stop", None, h)
+    assert request(port, "POST", "/api/receive/audio", bytes(16), h)[0] == 409

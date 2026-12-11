@@ -198,6 +198,10 @@ b { font-weight: 600; }
 .level-track { flex: 1; height: 8px; border-radius: 99px; background: var(--surface-2); overflow: hidden; border: 1px solid var(--border); }
 .level-fill { height: 100%; width: 0; background: linear-gradient(90deg, var(--good), var(--accent)); transition: width .15s linear; }
 
+.mic-perm { margin: 14px 0 0; font-size: 12.5px; color: var(--text-2); }
+.mic-perm.ok { color: var(--good); }
+.mic-perm.blocked { color: var(--bad); }
+
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 18px; }
 @media (max-width: 520px) { .stats { grid-template-columns: repeat(2, 1fr); } }
 .stat { background: var(--surface-2); border-radius: 12px; padding: 12px; display: grid; gap: 2px; }

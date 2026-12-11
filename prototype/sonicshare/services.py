@@ -6,11 +6,16 @@ port would mirror the same states. Audio devices are injected (``player_factory`
 
 Sender states:   idle -> transmitting -> done | cancelled | error
 Receiver states: idle -> listening <-> receiving -> complete | stopped | error
+
+Audio for the receiver comes either from a local microphone (``Microphone``) or
+is pushed in from elsewhere (``PushMicrophone``): the web UI captures the mic in
+the browser, which asks the user for permission, and streams the samples here.
 """
 
 from __future__ import annotations
 
 import hashlib
+import queue
 import threading
 import time
 from collections import deque
@@ -136,6 +141,41 @@ class SenderService:
 # =================================================================== receiver
 
 
+class PushMicrophone:
+    """Audio pushed in by someone else (the browser), behind the ``Microphone`` interface.
+
+    Use the instance itself as the ``mic_factory``.
+    """
+
+    MAX_BLOCKS = 600  # ~60 s of 100 ms blocks; beyond that the decoder is hopelessly behind
+
+    def __init__(self):
+        self._queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=self.MAX_BLOCKS)
+        self.dropped = 0
+
+    def push(self, samples: np.ndarray) -> None:
+        try:
+            self._queue.put_nowait(np.asarray(samples, dtype=np.float32))
+        except queue.Full:
+            self.dropped += 1
+
+    def __call__(self, sample_rate: int, device: int | None = None) -> "PushMicrophone":
+        return self
+
+    def __enter__(self) -> "PushMicrophone":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        pass
+
+    def read(self, timeout: float = 1.0) -> np.ndarray | None:
+        try:
+            return self._queue.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+
+
 @dataclass
 class _RxState:
     state: str = "idle"
@@ -156,6 +196,10 @@ class _RxState:
 
 class ReceiverService:
     SILENCE_WARNING_SECONDS = 2.0
+    DEFAULT_SILENCE_MESSAGE = (
+        "The microphone is returning pure silence. Allow microphone access for the app that "
+        "started SonicShare (macOS: System Settings > Privacy & Security > Microphone), then restart it."
+    )
 
     def __init__(self, mic_factory: Callable[..., Microphone] = Microphone, device: int | None = None):
         self._mic_factory = mic_factory
@@ -164,6 +208,7 @@ class ReceiverService:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._s = _RxState()
+        self._source = "local"
 
     @property
     def busy(self) -> bool:
@@ -176,6 +221,7 @@ class ReceiverService:
                 "state", "level_db", "total", "received", "crc_errors", "duplicates", "missing",
                 "end_seen", "quality", "error", "warning", "listening_for")}
             out["events"] = list(s.events)
+            out["source"] = self._source
             if s.data is not None:
                 out["result"] = {
                     "bytes": len(s.data), "mime": sniff_mime(s.data),
@@ -187,13 +233,39 @@ class ReceiverService:
         with self._lock:
             return self._s.data
 
-    def start(self, cfg: ModemConfig) -> dict:
+    def start(
+        self,
+        cfg: ModemConfig,
+        mic_factory: Callable[..., Microphone] | None = None,
+        *,
+        source: str = "local",
+        silence_message: str | None = None,
+        idle_timeout: float | None = None,
+        replace: bool = False,
+    ) -> dict:
+        """Start listening.
+
+        ``mic_factory`` overrides the default audio source for this session.
+        ``idle_timeout``: give up if no audio arrives for this many seconds (for
+        pushed audio: the browser tab was closed or reloaded).
+        ``replace``: stop a session that is still running instead of refusing.
+        """
         if self.busy:
-            raise RuntimeError("already listening")
+            if not replace:
+                raise RuntimeError("already listening")
+            self.stop()
+            self._thread.join(timeout=3.0)
+            if self.busy:
+                raise RuntimeError("previous listening session did not stop")
         with self._lock:
             self._s = _RxState(state="listening")
+            self._source = source
         self._stop.clear()
-        self._thread = threading.Thread(target=self._run, args=(cfg,), daemon=True, name="receiver")
+        self._thread = threading.Thread(
+            target=self._run,
+            args=(cfg, mic_factory or self._mic_factory, silence_message or self.DEFAULT_SILENCE_MESSAGE, idle_timeout),
+            daemon=True, name="receiver",
+        )
         self._thread.start()
         return self.status()
 
@@ -203,16 +275,23 @@ class ReceiverService:
     def _event(self, t: float, kind: str, text: str) -> None:
         self._s.events.appendleft({"t": round(t, 2), "kind": kind, "text": text})
 
-    def _run(self, cfg: ModemConfig) -> None:
+    def _run(self, cfg: ModemConfig, mic_factory, silence_message: str, idle_timeout: float | None) -> None:
         decoder, reassembler = StreamDecoder(cfg), Reassembler()
         silent = 0
-        started = time.monotonic()
+        started = last_audio = time.monotonic()
         try:
-            with self._mic_factory(cfg.sample_rate, self._device) as mic:
+            with mic_factory(cfg.sample_rate, self._device) as mic:
                 while not self._stop.is_set():
-                    block = mic.read(timeout=0.5)
+                    block = mic.read(timeout=0.25)
                     if block is None:
+                        if idle_timeout and time.monotonic() - last_audio > idle_timeout:
+                            with self._lock:
+                                self._s.state = "error"
+                                self._s.error = (f"No audio arrived for {idle_timeout:.0f} s "
+                                                 "(was the receiving page closed or reloaded?)")
+                            return
                         continue
+                    last_audio = time.monotonic()
                     events = decoder.feed(block)
                     rms = float(np.sqrt(np.mean(np.square(block, dtype=np.float64))))
                     silent = silent + len(block) if not np.any(block) else 0
@@ -221,9 +300,7 @@ class ReceiverService:
                         s.level_db = 20 * np.log10(rms + 1e-9)
                         s.listening_for = time.monotonic() - started
                         if silent > self.SILENCE_WARNING_SECONDS * cfg.sample_rate:
-                            s.warning = ("The microphone is returning pure silence. Allow microphone access "
-                                         "for the app that started SonicShare (macOS: System Settings > "
-                                         "Privacy & Security > Microphone), then restart it.")
+                            s.warning = silence_message
                         elif silent == 0:
                             s.warning = None
                         for ev in events:
