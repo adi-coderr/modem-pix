@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SonicShare</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="3" y="12" width="3" height="8" rx="1.5"/><rect x="9" y="7" width="3" height="18" rx="1.5"/>
+        <rect x="15" y="3" width="3" height="26" rx="1.5"/><rect x="21" y="9" width="3" height="14" rx="1.5"/>
+        <rect x="27" y="13" width="3" height="6" rx="1.5"/>
+      </svg>
+      <div>
+        <h1>SonicShare</h1>
+        <p class="tagline">Images over sound · no internet, Wi-Fi or Bluetooth</p>
+      </div>
+    </div>
+
+    <nav class="modes" role="tablist" aria-label="Mode">
+      <button role="tab" id="tab-send" aria-controls="view-send" data-mode="send">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h12M12 6l6 6-6 6"/></svg>Send
+      </button>
+      <button role="tab" id="tab-receive" aria-controls="view-receive" data-mode="receive">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4"/></svg>Receive
+      </button>
+    </nav>
+
+    <button class="icon-btn" id="open-settings" aria-label="Modem settings" title="Modem settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+      <span id="settings-summary">50 baud · 1/2 kHz</span>
+    </button>
+  </header>
+
+  <div id="banner" class="banner" hidden role="alert"></div>
+
+  <!-- ============================== SEND ============================== -->
+  <main id="view-send" role="tabpanel" aria-labelledby="tab-send" class="view send-grid">
+    <section class="card">
+      <h2><span class="step">1</span>Choose an image</h2>
+      <label id="dropzone" class="dropzone" tabindex="0">
+        <input type="file" id="file-input" accept="image/*" hidden>
+        <div class="dz-empty">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>
+          <strong>Drop an image here</strong>
+          <span>or click to browse</span>
+        </div>
+        <img id="preview" alt="Selected image preview" hidden>
+      </label>
+      <dl id="file-meta" class="meta" hidden>
+        <div><dt>File</dt><dd id="meta-name"></dd></div>
+        <div><dt>Size</dt><dd id="meta-size"></dd></div>
+        <div><dt>Dimensions</dt><dd id="meta-dims"></dd></div>
+      </dl>
+    </section>
+
+    <section class="card">
+      <h2><span class="step">2</span>What to send</h2>
+      <p class="hint">Sound carries about <b id="rate-hint">50</b> bits per second, so smaller files arrive much sooner.
+        Small copies are re-encoded as JPEG; whatever you send arrives byte-for-byte.</p>
+      <div id="options" class="options" role="radiogroup" aria-label="Image size">
+        <p class="placeholder">Choose an image first.</p>
+      </div>
+    </section>
+
+    <section class="card transmit">
+      <h2><span class="step">3</span>Transmit</h2>
+      <div class="tx-visual" id="tx-visual" aria-hidden="true">
+        <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+        <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+      </div>
+      <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="tx-progress-wrap">
+        <div class="progress-fill" id="tx-progress"></div>
+      </div>
+      <div class="progress-row">
+        <span id="tx-percent">0%</span>
+        <span id="tx-time">—</span>
+      </div>
+      <p class="status" id="tx-status" aria-live="polite">Choose an image to begin.</p>
+      <div class="actions">
+        <button class="btn primary" id="tx-start" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>
+          Start transmission
+        </button>
+        <button class="btn danger" id="tx-cancel" hidden>Cancel</button>
+      </div>
+      <ul class="tips">
+        <li>Hold the phones 10–50 cm apart, speaker facing microphone.</li>
+        <li>Set volume to 60–80%. Louder is not always better.</li>
+        <li>Start <b>Receive</b> on the other device first.</li>
+      </ul>
+    </section>
+  </main>
+
+  <!-- ============================= RECEIVE ============================= -->
+  <main id="view-receive" role="tabpanel" aria-labelledby="tab-receive" class="view receive-grid" hidden>
+    <section class="card listen-card">
+      <button class="listen-btn" id="rx-toggle" aria-pressed="false">
+        <span class="ring r1"></span><span class="ring r2"></span><span class="ring r3"></span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4"/></svg>
+      </button>
+      <p class="rx-state" id="rx-state" aria-live="polite">Not listening</p>
+      <p class="rx-sub" id="rx-sub">Press the microphone to start listening.</p>
+      <div class="level" aria-label="Microphone level">
+        <div class="level-track"><div class="level-fill" id="rx-level"></div></div>
+        <span id="rx-level-text">— dB</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Reception</h2>
+      <div class="stats">
+        <div class="stat"><span class="stat-value" id="st-packets">0</span><span class="stat-label">Packets</span></div>
+        <div class="stat"><span class="stat-value" id="st-crc">0</span><span class="stat-label">Corrupted</span></div>
+        <div class="stat"><span class="stat-value" id="st-missing">0</span><span class="stat-label">Missing</span></div>
+        <div class="stat"><span class="stat-value" id="st-quality">—</span><span class="stat-label">Signal quality</span></div>
+      </div>
+      <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="rx-progress-wrap">
+        <div class="progress-fill" id="rx-progress"></div>
+      </div>
+      <div class="progress-row"><span id="rx-percent">0%</span><span id="rx-count">waiting for first packet</span></div>
+      <h3>Activity</h3>
+      <ol class="log" id="rx-log"><li class="log-empty">Nothing yet.</li></ol>
+    </section>
+
+    <section class="card result" id="result" hidden>
+      <h2>Received</h2>
+      <div class="result-preview" id="result-preview"></div>
+      <dl class="meta">
+        <div><dt>Size</dt><dd id="res-size"></dd></div>
+        <div><dt>Type</dt><dd id="res-type"></dd></div>
+        <div id="res-dims-row"><dt>Dimensions</dt><dd id="res-dims"></dd></div>
+        <div><dt>SHA-256</dt><dd id="res-sha" class="mono"></dd></div>
+      </dl>
+      <div class="actions">
+        <a class="btn primary" id="res-save" download>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Save image
+        </a>
+        <button class="btn" id="res-again">Listen again</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============================ SETTINGS ============================ -->
+  <dialog id="settings">
+    <form method="dialog" id="settings-form">
+      <h2>Modem settings</h2>
+      <p class="hint">Both devices must use the <b>same</b> settings.</p>
+      <fieldset>
+        <legend>Speed</legend>
+        <label class="choice"><input type="radio" name="baud" value="50"><span><b>Reliable</b> · 50 baud<br><small>Best for real rooms</small></span></label>
+        <label class="choice"><input type="radio" name="baud" value="100"><span><b>Fast</b> · 100 baud<br><small>Twice as fast, needs a quiet room and short distance</small></span></label>
+      </fieldset>
+      <fieldset>
+        <legend>Tones</legend>
+        <label class="choice"><input type="radio" name="tones" value="1000,2000"><span><b>1 / 2 kHz</b><br><small>Default</small></span></label>
+        <label class="choice"><input type="radio" name="tones" value="1500,2500"><span><b>1.5 / 2.5 kHz</b><br><small>If something hums near 1 or 2 kHz</small></span></label>
+        <label class="choice"><input type="radio" name="tones" value="2000,3000"><span><b>2 / 3 kHz</b><br><small>Try if voices or low-pitched noise interfere</small></span></label>
+      </fieldset>
+      <p class="form-error" id="settings-error" hidden></p>
+      <div class="actions end">
+        <button class="btn" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn primary" id="settings-save" value="save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -121,6 +121,13 @@ class Modulator:
         return np.concatenate(parts), ends
 
 
+def frame_duration(cfg: ModemConfig, frame_bytes: int) -> float:
+    """Seconds of audio :meth:`Modulator.frame_waveform` produces for a frame."""
+    n_sym = len(preamble_symbols(cfg)) + symbols_for_bytes(frame_bytes, cfg)
+    samples = cfg.chirp_samples + cfg.gap_samples + int(round(n_sym * cfg.samples_per_symbol))
+    return samples / cfg.sample_rate
+
+
 # -------------------------------------------------------------------- demodulator
 
 

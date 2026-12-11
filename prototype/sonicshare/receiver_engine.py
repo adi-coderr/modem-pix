@@ -43,6 +43,9 @@ class FrameEvent:
     purity: float = 0.0  # preamble tone purity, 0..1
     confidence: float = 0.0  # mean per-symbol decision confidence in the frame, 0..1
     detail: str = ""
+    # Diagnostics: confidence of every packet symbol, and when the first one starts.
+    confidences: np.ndarray | None = field(default=None, repr=False)
+    data_time: float = 0.0
 
 
 @dataclass
@@ -102,7 +105,7 @@ class StreamDecoder:
             self._buf = self._buf[cut:]
             self._buf_start += cut
 
-    def _time(self, absolute: int) -> float:
+    def _time(self, absolute: float) -> float:
         return absolute / self.cfg.sample_rate
 
     def _abandon(self, events: list[FrameEvent], kind: EventKind, detail: str, **kw) -> bool:
@@ -172,7 +175,10 @@ class StreamDecoder:
             return False
         tones, conf = demod.decide(demod.energies(self._buf, data_start, n_sym), acq.gains)
         raw = symbols_to_bytes(tones, cfg.bits_per_symbol)
-        common = dict(purity=acq.purity, confidence=float(conf.mean()))
+        common = dict(
+            purity=acq.purity, confidence=float(conf.mean()),
+            confidences=conf, data_time=self._time(acq.data_start),
+        )
         try:
             packet = Packet.decode(raw)
         except CRCError:

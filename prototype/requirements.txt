@@ -3,5 +3,8 @@ numpy>=1.26
 scipy>=1.11
 sounddevice>=0.4.6   # PortAudio bindings: speaker playback / microphone capture
 
+# Optional: simulator figures (python simulate.py --plot)
+matplotlib>=3.8
+
 # Development
 pytest>=8.0
