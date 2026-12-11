@@ -1,0 +1,7 @@
+# Runtime
+numpy>=1.26
+scipy>=1.11
+sounddevice>=0.4.6   # PortAudio bindings: speaker playback / microphone capture
+
+# Development
+pytest>=8.0
