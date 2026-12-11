@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # SonicShare launcher: one command, from any folder.
 #
-#   ./start.sh                 start the app (opens in your browser)
+#   ./start.sh                 serve the web app locally (same files Vercel serves)
 #   ./start.sh sim             run the simulator (add options, e.g. ./start.sh sim --plot)
 #   ./start.sh send -m "Hi"    command-line sender
 #   ./start.sh receive         command-line receiver
-#   ./start.sh test            run the test suite
+#   ./start.sh test            run the Python and JavaScript test suites
 #
-# First run: creates a virtual environment in .venv and installs the libraries.
-# Later runs: reinstalls only if prototype/requirements.txt has changed.
+# The web app needs only Python itself. The other commands create .venv and
+# install the libraries on first run (again only if requirements.txt changes).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,8 +32,13 @@ find_python() {
   return 1
 }
 
-case "${1:-}" in
+case "${1:-app}" in
   -h|--help|help) sed -n '2,11p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  app|-*)
+    # The web app runs entirely in the browser; serving it needs no libraries.
+    [ "${1:-}" = app ] && shift
+    PY="$(find_python)" || die "Python 3.10 or newer is required (macOS: brew install python)."
+    exec "$PY" "$ROOT/prototype/app.py" "$@" ;;
 esac
 
 if [ ! -x "$VENV/bin/python" ]; then
@@ -52,13 +57,19 @@ fi
 
 cd "$ROOT/prototype"
 PYTHON="$VENV/bin/python"
-command="${1:-app}"
+command="$1"
 case "$command" in
-  app)            shift $(( $# > 0 ? 1 : 0 )); exec "$PYTHON" app.py "$@" ;;
   sim|simulate)   shift; exec "$PYTHON" simulate.py "$@" ;;
   send|sender)    shift; exec "$PYTHON" sender.py "$@" ;;
   receive|receiver) shift; exec "$PYTHON" receiver.py "$@" ;;
-  test|tests)     shift; exec "$PYTHON" -m pytest -q "$@" ;;
-  -*)             exec "$PYTHON" app.py "$@" ;;   # e.g. ./start.sh --port 9000
+  test|tests)
+    shift
+    "$PYTHON" -m pytest -q "$@"
+    if command -v node >/dev/null 2>&1; then
+      say "JavaScript modem tests"
+      exec node --test "$ROOT/tests-js/"
+    else
+      say "node not found: skipped the JavaScript tests"
+    fi ;;
   *)              die "unknown command '$command' (try ./start.sh help)" ;;
 esac

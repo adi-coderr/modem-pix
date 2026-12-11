@@ -1,0 +1,7 @@
+# Only public/ (the static app) and vercel.json are needed for deployment.
+prototype/
+tests-js/
+docs/
+start.sh
+.venv/
+*.wav

@@ -4,8 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SonicShare</title>
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/app.css">
+  <meta name="description" content="Send images between two phones using sound. Works offline; nothing is uploaded.">
+  <meta name="theme-color" content="#257de0">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./app.css">
 </head>
 <body>
   <header class="topbar">
@@ -170,6 +174,11 @@
     </form>
   </dialog>
 
-  <script src="/app.js"></script>
+  <footer class="footer">
+    Everything runs in your browser. Images travel only as sound and are never uploaded.
+    After the first visit SonicShare also works offline.
+  </footer>
+
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

@@ -4,9 +4,12 @@ Offline image transfer between two devices over **audible sound**: the sender's
 speaker plays FSK tones, and the receiver's microphone records and decodes them. No
 Wi-Fi, Bluetooth, internet or server is involved.
 
-**Status: Phase 1 (audio transmission prototype, Python).** The modem, framing,
-CRC and streaming receiver are implemented and tested in simulation. Testing between
-two physical devices is the next step. The Android app is planned for Phase 4.
+**Status:** the modem runs in two places:
+- the Python reference prototype;
+- a browser web app that you can deploy to Vercel and open on any phone.
+
+Both are tested in simulation and against each other. Testing between two physical
+devices is the next step. The native Android app is planned for Phase 4.
 
 * Design, feasibility and plan: [docs/DESIGN.md](docs/DESIGN.md)
 * Exact on-air protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md)
@@ -17,32 +20,85 @@ two physical devices is the next step. The Android app is planned for Phase 4.
 ./start.sh
 ```
 
-That's all. It works from any folder. The first run creates a Python environment
-and installs the libraries (about a minute), then the app opens in your browser.
-Other commands:
+That's all. It works from any folder and opens the web app in your browser at
+http://127.0.0.1:8765. It needs only Python 3.10 or newer (macOS: `brew install python`);
+no libraries are installed for the web app. Other commands:
 
 ```bash
 ./start.sh sim                 # simulator: is the modem working?
 ./start.sh send -m "Hello"     # command-line sender
 ./start.sh receive             # command-line receiver
-./start.sh test                # run the tests
+./start.sh test                # Python + JavaScript tests
 ./start.sh help
 ```
 
-Requires Python 3.10 or newer (macOS: `brew install python`).
+The first time you use `sim`, `send`, `receive` or `test`, the script creates a Python
+environment in `.venv` and installs the libraries (about a minute).
+
+## Deploy on Vercel
+
+The web app is a static site in `public/`: plain HTML, CSS and JavaScript modules.
+There is no build step and no backend. Encoding, playback, recording and decoding
+all run in the browser, so an image only ever travels as sound.
+
+**From the Vercel dashboard:**
+1. Push this repository to GitHub.
+2. In Vercel, choose *Add New → Project* and import the repository.
+3. Keep the defaults and press *Deploy*. `vercel.json` already sets Framework preset
+   *Other*, no build command, and output directory `public`.
+
+**From the command line:**
+
+```bash
+npx vercel          # preview deployment (asks you to log in and link the project the first time)
+npx vercel --prod   # production deployment
+```
+
+Then open the `https://….vercel.app` address on both phones. Notes:
+
+* **HTTPS is required for the microphone.** Vercel serves HTTPS, so the
+  *Receive* side works on phones. A plain `http://192.168.…` address does not.
+* **Works offline after the first visit.** A service worker (`public/sw.js`) caches
+  the app. You can also use *Add to Home Screen* to install it like an app.
+  Phones can then be in airplane mode during a transfer.
+* `vercel.json` also sends security headers:
+  - a strict Content-Security-Policy that allows no third-party scripts and no
+    network connections other than its own origin;
+  - a `Permissions-Policy` that allows only the microphone.
+* `.vercelignore` keeps the Python prototype, the tests and the docs out of the
+  deployment.
+* When you change any file in `public/`, bump `CACHE` in `public/sw.js`
+  (e.g. `sonicshare-v2`). Phones that already have the app then pick up the new
+  version on their next visit.
 
 ## Folder structure
 
 ```
 modem-pix/
 ├── README.md
+├── vercel.json              Vercel config: serve public/, security headers
+├── .vercelignore            keeps prototype/, tests and docs out of the deployment
+├── start.sh                 one-command launcher
 ├── docs/
 │   ├── DESIGN.md            feasibility, limitations, architecture, plan
 │   └── PROTOCOL.md          normative protocol spec (for the Android port)
+├── public/                  the web app: this folder is what Vercel serves
+│   ├── index.html, app.css, app.js   UI (Send / Receive / Settings)
+│   ├── mic-worklet.js       AudioWorklet that hands raw mic samples to the decoder
+│   ├── sw.js                service worker (offline use)
+│   ├── manifest.webmanifest, icons/, favicon.svg   installable app metadata
+│   └── modem/               the modem in JavaScript (a port of prototype/sonicshare)
+│       ├── config.js        modem parameters
+│       ├── dsp.js           FFT, windows, band-pass filter
+│       ├── packet.js        packet format + CRC-16
+│       ├── transport.js     packetize / reassemble
+│       ├── modem.js         chirp detector, modulator, demodulator
+│       ├── receiver.js      streaming decoder state machine
+│       └── audio.js         Web Audio: transmitter (speaker) and receiver (microphone)
+├── tests-js/                Node tests for public/modem + WAV tools used by the conformance test
 └── prototype/               Python reference implementation
     ├── requirements.txt
-    ├── app.py               UI: local web app (Send / Receive), python app.py
-    ├── web/                 UI front end (HTML, CSS, JS; no build step)
+    ├── app.py               serves public/ locally (what ./start.sh runs)
     ├── sender.py            CLI: message/file → speaker (or WAV)
     ├── receiver.py          CLI: microphone (or WAV) → message/file
     ├── simulate.py          CLI: scenario simulator with a working / not-working verdict
@@ -56,11 +112,10 @@ modem-pix/
     │   ├── transport.py     packetize / reassemble (duplicates, missing packets)
     │   ├── audio_io.py      speaker, microphone, WAV (only hardware-aware module)
     │   ├── channel.py       simulated acoustic channel (noise, echo, reverb, speaker, drift)
-    │   ├── services.py      background sender/receiver jobs behind the UI
     │   ├── simulation.py    simulator scenarios, trial runner, statistics
     │   ├── sim_plots.py     simulator figures (optional matplotlib)
     │   └── cli_common.py    shared CLI options
-    └── tests/               pytest suite
+    └── tests/               pytest suite (includes Python ↔ JavaScript conformance tests)
 ```
 
 ## Manual setup (optional)
@@ -81,11 +136,13 @@ If you deny it, macOS silently delivers zeros; the receiver detects this and war
 
 ## Running the app (UI)
 
+Open your Vercel address, or run it locally:
+
 ```bash
-./start.sh           # or, after manual setup: python app.py
+./start.sh           # or: python3 prototype/app.py
 ```
 
-It opens http://127.0.0.1:8765 in your browser.
+`./start.sh` opens http://127.0.0.1:8765 in your browser.
 
 * **Send**: pick an image and choose how big a copy to send (each choice shows its
   size and estimated time), then press *Start transmission*. Progress, the current
@@ -96,22 +153,28 @@ It opens http://127.0.0.1:8765 in your browser.
   When everything arrives, the image is shown with its SHA-256 and a *Save image*
   button, and the browser releases the microphone.
 
-  The page captures the mic with the browser's voice processing (echo cancellation,
+  The page records the mic with the browser's voice processing (echo cancellation,
   noise suppression, auto-gain) switched off, because it would damage the data tones.
-  It streams the raw audio to the local `app.py`, which decodes it. If permission is
-  denied, the page explains how to allow it. If macOS blocks the browser itself,
-  enable your browser under System Settings → Privacy & Security → Microphone.
+  It decodes the audio in the page itself.
+  - If you deny permission, the page explains how to allow it.
+  - If the operating system blocks the browser, allow it in the system settings:
+    on macOS under System Settings → Privacy & Security → Microphone; on Android
+    under Settings → Apps → your browser → Permissions.
+  - The page keeps the screen awake while sending or listening. Keep it in the
+    foreground: phones pause audio in background tabs.
 * **Settings** (top right): speed and tone pair. Both devices must match.
 
-To try it on one Mac, open the page in two browser windows, one on *Receive*
-(start it first) and one on *Send*. On another computer, run `app.py` there too.
-The server only listens on `127.0.0.1`; audio is the only thing that leaves the
-machine. Always open the app at `http://127.0.0.1:…` or `http://localhost:…`:
-browsers only allow microphone access on those addresses or on HTTPS.
+To try it on one computer, open the page in two browser windows: put one on
+*Receive* and start it first, then use the other to *Send*. Between two phones,
+open the Vercel address on both.
 
-Options (e.g. `./start.sh --port 9000`): `--port 9000`, `--no-browser`, `--output-device N`
-(speaker number from `python receiver.py --list-devices`; the microphone is picked in
-the browser via the icon in the address bar).
+The local server listens only on `127.0.0.1` and serves files only. Browsers allow
+the microphone only on `localhost`/`127.0.0.1` or HTTPS, so to use your phone
+before deploying you need an HTTPS address (Vercel). A LAN IP will not work.
+
+Local options (e.g. `./start.sh --port 9000`): `--port 9000`, `--no-browser`.
+Choose the speaker and microphone in your system's sound settings. In the browser
+you can also change the mic with the icon in the address bar.
 
 ## Running Phase 1 from the command line
 
@@ -187,9 +250,17 @@ the same way.
 ### Automated tests
 
 ```bash
-cd prototype
-python -m pytest -q
+./start.sh test                      # everything below
+cd prototype && python -m pytest -q  # Python only
+node --test tests-js/                # JavaScript modem only (Node 20+)
 ```
+
+The conformance tests (`prototype/tests/test_js_conformance.py`, which need `node`)
+check that the browser modem and the Python reference are interchangeable:
+- The JavaScript sender produces the same waveform as Python's, to within 1e-4,
+  at 44.1 and 48 kHz.
+- Each side decodes the other's audio after it has passed through the simulated
+  noisy, reverberant, drifting room.
 
 These cover CRC (standard check value, single-bit-flip detection), packet encoding and
 validation, transport (out-of-order delivery, duplicates, missing packets), symbol
@@ -198,7 +269,7 @@ channel. The simulated channel adds noise down to 0 dB SNR, reverb, echoes, 300 
 clock drift, a 44.1 → 48 kHz rate change, hum, deliberate frame corruption, and a
 WAV-file round trip.
 
-## Known limitations (Phase 1)
+## Known limitations
 
 * **Not yet validated between two physical devices.** All passing results so far are
   from simulation and WAV round trips.
@@ -207,5 +278,9 @@ WAV-file round trip.
 * One-way only: lost packets are reported but can't be requested; `--repeat` is the
   only recovery mechanism.
 * No forward error correction: one bad bit loses a 64-byte packet.
-* Images aren't handled specially yet (Phase 2 adds metadata, SHA-256 verification
-  and image preview/save).
+* The web app shows the SHA-256 of what arrived, but the protocol doesn't carry the
+  sender's hash yet. Integrity relies on the per-packet CRC and the packet count.
+  Phase 2 adds image metadata and an end-to-end SHA-256 check.
+* Phones differ: some browsers apply audio processing even when asked not to, and
+  OS-level "voice isolation" modes can damage the tones. Real-device results are
+  still to be measured.

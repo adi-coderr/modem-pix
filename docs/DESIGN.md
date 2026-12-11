@@ -77,7 +77,38 @@ Frame on air (details in [PROTOCOL.md](PROTOCOL.md)):
 3. **Reassembler**: stores packets by sequence number, ignores duplicates, and reports
    missing ones once the END packet arrives. It finishes when every DATA packet is present.
 
-## 5. Android architecture (Phase 4 recommendation)
+## 5. Web app (browser modem, deployable on Vercel)
+
+`public/` is the second implementation of the protocol: a JavaScript port of
+`prototype/sonicshare`, with no dependencies and no build step. It runs entirely in the
+browser. The server, Vercel or the local `prototype/app.py`, only hands out static files.
+
+* **Sending**: `modem/audio.js` (Transmitter) builds each frame with the same CPFSK
+  modulator. It schedules about 3 s of audio ahead on the `AudioContext` clock,
+  so a slow main thread can't cause gaps. Audio starts inside the button's click
+  handler, because browsers only allow sound after a user gesture.
+* **Receiving**: `getUserMedia` with `echoCancellation`, `noiseSuppression` and
+  `autoGainControl` set to false. These are the browser equivalent of Android's
+  `UNPROCESSED` source; measured in Chrome, auto-gain alone changed the input level
+  from 0.46 to 0.99. An AudioWorklet (`mic-worklet.js`) passes raw blocks to the
+  page, where `modem/receiver.js` runs the same state machine as
+  `receiver_engine.py`.
+* **Offline and privacy**: a service worker caches the app after the first visit.
+  The Content-Security-Policy in `vercel.json` blocks any network connection
+  outside the app's own origin, so image data cannot be uploaded even by mistake.
+* **Conformance**:
+  - The JavaScript modulator matches Python's to within 1e-4 at 44.1 and 48 kHz.
+  - Each implementation decodes the other's audio after the simulated channel.
+  - See `prototype/tests/test_js_conformance.py` and `tests-js/`.
+* **Limits**:
+  - The browser decides the sample rate (usually 48 kHz). The modem derives
+    everything from the rate it gets.
+  - Mobile browsers pause audio in background tabs, so the page must stay in the
+    foreground; it holds a screen wake lock while active.
+  - Whether a given phone's browser really turns its voice processing off must be
+    measured on the device.
+
+## 6. Android architecture (Phase 4 recommendation)
 
 * **Kotlin + Jetpack Compose** for the app. **AudioTrack** (PCM float, 48 kHz) to play,
   **AudioRecord** (`UNPROCESSED` / `VOICE_RECOGNITION`, 48 kHz, mono) to record.
@@ -86,9 +117,13 @@ Frame on air (details in [PROTOCOL.md](PROTOCOL.md)):
   small: a chirp correlator (one FFT), a single-bin DFT per tone, a CRC, and a state machine.
 * **The Python prototype is the reference implementation.** Golden WAV files plus
   expected bytes become cross-language conformance tests: Kotlin must decode
-  Python-generated WAVs, and Python must decode Kotlin-generated ones.
+  Python-generated WAVs, and Python must decode Kotlin-generated ones. The JavaScript
+  port already follows this pattern.
+* The web app (section 5) may already be enough for phone-to-phone use. Phase 4 is
+  worth it if real-device tests show browsers can't record unprocessed audio
+  reliably, or if a background or locked-screen transfer is needed.
 
-## 6. Implementation plan
+## 7. Implementation plan
 
 | Phase | Scope | Exit criterion |
 |---|---|---|
