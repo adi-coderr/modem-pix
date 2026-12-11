@@ -67,9 +67,12 @@ Then open the `https://….vercel.app` address on both phones. Notes:
   - a `Permissions-Policy` that allows only the microphone.
 * `.vercelignore` keeps the Python prototype, the tests and the docs out of the
   deployment.
-* When you change any file in `public/`, bump `CACHE` in `public/sw.js`
-  (e.g. `sonicshare-v2`). Phones that already have the app then pick up the new
-  version on their next visit.
+* When you are online, the app always loads the latest files. The offline cache is
+  only used without a connection. If you change the list of files in `public/`,
+  update `ASSETS` and bump `CACHE` in `public/sw.js`.
+* **Both phones must run the same version.** Protocol version 2 (error correction
+  and replies) cannot talk to version 1. After deploying, reload the page on both
+  phones while online.
 
 ## Folder structure
 
@@ -145,13 +148,27 @@ Open your Vercel address, or run it locally:
 `./start.sh` opens http://127.0.0.1:8765 in your browser.
 
 * **Send**: pick an image and choose how big a copy to send (each choice shows its
-  size and estimated time), then press *Start transmission*. Progress, the current
-  packet and time remaining are shown, and you can cancel.
+  size and estimated time), then press *Start transmission*. **Allow the microphone
+  on the sending phone too**: after sending, it listens for the receiver's reply.
+  Progress, the current packet and time remaining are shown, and you can cancel.
 * **Receive**: press the microphone. **Your browser asks for microphone permission.**
   Click *Allow*. You'll see the input level, whether a signal is being decoded,
-  packets received, corrupted and missing, signal quality, and an activity log.
-  When everything arrives, the image is shown with its SHA-256 and a *Save image*
-  button, and the browser releases the microphone.
+  packets received, bytes repaired by error correction, packets too damaged to
+  repair, signal quality, and an activity log. When everything arrives, the image
+  is shown with its SHA-256 and a *Save image* button.
+
+  **How a transfer completes.** Each packet carries error-correction bytes, so
+  moderate noise is repaired on the spot. After each round, the receiver answers
+  over sound: "all received", or a list of missing packets. The sender then resends
+  only those packets, until the receiver confirms. The sender says *The receiver
+  confirmed it has everything* at the end. Sending the same image again later also
+  fills only the gaps.
+
+  If a transfer keeps failing, tap *Download what the microphone heard* on the
+  receiving phone. It saves the last 6 minutes as a WAV file, which shows what went
+  wrong. Decode it with `python receiver.py --wav file.wav -v`. In Fast mode add
+  `--tones 1000,1333.33,1666.67,2000`; for Fastest, add `--tones` with the 16 values
+  900, 1050, … 3150.
 
   The page records the mic with the browser's voice processing (echo cancellation,
   noise suppression, auto-gain) switched off, because it would damage the data tones.
@@ -162,7 +179,11 @@ Open your Vercel address, or run it locally:
     under Settings → Apps → your browser → Permissions.
   - The page keeps the screen awake while sending or listening. Keep it in the
     foreground: phones pause audio in background tabs.
-* **Settings** (top right): speed and tone pair. Both devices must match.
+* **Settings** (top right): both devices must match.
+  - *Reliable* (2 tones, 50 bit/s on air) is the default.
+  - *Fast* (4 tones, 100 bit/s) is twice as fast and fine in a normal room.
+  - *Fastest* (16 tones, 200 bit/s) needs a quiet room with the phones close together.
+  - The frequency band moves the tones away from a hum or whine.
 
 To try it on one computer, open the page in two browser windows: put one on
 *Receive* and start it first, then use the other to *Send*. Between two phones,
@@ -187,7 +208,7 @@ python receiver.py --out received.bin
 # Device A (sender)
 python sender.py --message "Hello over sound"
 python sender.py --file small.bin        # any small file works
-python sender.py --message "Hi" --repeat 2   # send twice; the receiver fills gaps
+python sender.py --message "Hi" --repeat 2   # send twice; the receiver fills gaps (the CLI is one-way)
 ```
 
 Useful options:
@@ -236,6 +257,10 @@ python simulate.py --sweep --noise babble --plot  # success rate vs noise level
 python simulate.py --baud 100 --tones 1500,2500   # compare modem settings
 ```
 
+Like the app, each trial resends missing packets in up to 4 rounds (`--rounds 1` for a
+single pass). The `1st/n` column shows how often no resend was needed and `rnd` the
+most rounds used. The reply frames themselves are assumed to arrive.
+
 The `--plot` figure shows, on one time axis: the spectrogram of what the microphone
 heard, the preamble detector's output with each frame's outcome, and per-symbol
 decision confidence. Figures need `pip install matplotlib`. `--audio` lets you
@@ -272,12 +297,14 @@ WAV-file round trip.
 ## Known limitations
 
 * **Not yet validated between two physical devices.** All passing results so far are
-  from simulation and WAV round trips.
-* **Slow**: about 40 bit/s effective with the default BFSK at 50 baud (1 KB ≈ 3.4 min).
-  See [docs/DESIGN.md](docs/DESIGN.md) for faster configurations.
-* One-way only: lost packets are reported but can't be requested; `--repeat` is the
-  only recovery mechanism.
-* No forward error correction: one bad bit loses a 64-byte packet.
+  from simulation, WAV round trips, and browser tests in which the two sides are
+  connected through a simulated room (Web Audio), not real speakers and microphones.
+* **Slow**: about 30 bit/s effective in Reliable mode (1 KB ≈ 4.6 min for the first
+  round), about 57 bit/s in Fast mode (1 KB ≈ 2.4 min). Error correction costs about
+  35% extra air time; in simulation it removed most lost packets (see
+  [docs/DESIGN.md](docs/DESIGN.md#why-error-correction-and-replies-simulation-evidence)).
+* Resending needs both phones to hear each other. If the sender can't use its
+  microphone, it sends once (one-way mode), and you can press *Send* again to fill gaps.
 * The web app shows the SHA-256 of what arrived, but the protocol doesn't carry the
   sender's hash yet. Integrity relies on the per-packet CRC and the packet count.
   Phase 2 adds image metadata and an end-to-end SHA-256 check.

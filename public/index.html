@@ -96,6 +96,8 @@
         <li>Hold the phones 10–50 cm apart, speaker facing microphone.</li>
         <li>Set volume to 60–80%. Louder is not always better.</li>
         <li>Start <b>Receive</b> on the other device first.</li>
+        <li>Allow the microphone here too: the receiver uses sound to ask for any packets it missed, and only those are sent again.</li>
+        <li>Keep SonicShare open and on screen on both phones until it says done.</li>
       </ul>
     </section>
   </main>
@@ -114,14 +116,15 @@
         <span id="rx-level-text">— dB</span>
       </div>
       <p class="mic-perm" id="mic-perm" hidden></p>
+      <a class="text-link" id="rx-recording" hidden>Download what the microphone heard (for troubleshooting)</a>
     </section>
 
     <section class="card">
       <h2>Reception</h2>
       <div class="stats">
         <div class="stat"><span class="stat-value" id="st-packets">0</span><span class="stat-label">Packets</span></div>
-        <div class="stat"><span class="stat-value" id="st-crc">0</span><span class="stat-label">Corrupted</span></div>
-        <div class="stat"><span class="stat-value" id="st-missing">0</span><span class="stat-label">Missing</span></div>
+        <div class="stat"><span class="stat-value" id="st-fixed">0</span><span class="stat-label">Bytes repaired</span></div>
+        <div class="stat"><span class="stat-value" id="st-crc">0</span><span class="stat-label">Unrepairable</span></div>
         <div class="stat"><span class="stat-value" id="st-quality">—</span><span class="stat-label">Signal quality</span></div>
       </div>
       <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="rx-progress-wrap">
@@ -157,14 +160,16 @@
       <p class="hint">Both devices must use the <b>same</b> settings.</p>
       <fieldset>
         <legend>Speed</legend>
-        <label class="choice"><input type="radio" name="baud" value="50"><span><b>Reliable</b> · 50 baud<br><small>Best for real rooms</small></span></label>
-        <label class="choice"><input type="radio" name="baud" value="100"><span><b>Fast</b> · 100 baud<br><small>Twice as fast, needs a quiet room and short distance</small></span></label>
+        <label class="choice"><input type="radio" name="speed" value="reliable"><span><b>Reliable</b> · 50 bit/s<br><small>2 tones. Best in noisy rooms or at a distance</small></span></label>
+        <label class="choice"><input type="radio" name="speed" value="fast"><span><b>Fast</b> · 100 bit/s<br><small>4 tones. Twice as fast; fine in a normal room</small></span></label>
+        <label class="choice"><input type="radio" name="speed" value="fastest"><span><b>Fastest</b> · 200 bit/s<br><small>16 tones. Quiet room, phones close together</small></span></label>
       </fieldset>
       <fieldset>
-        <legend>Tones</legend>
-        <label class="choice"><input type="radio" name="tones" value="1000,2000"><span><b>1 / 2 kHz</b><br><small>Default</small></span></label>
-        <label class="choice"><input type="radio" name="tones" value="1500,2500"><span><b>1.5 / 2.5 kHz</b><br><small>If something hums near 1 or 2 kHz</small></span></label>
-        <label class="choice"><input type="radio" name="tones" value="2000,3000"><span><b>2 / 3 kHz</b><br><small>Try if voices or low-pitched noise interfere</small></span></label>
+        <legend>Frequency band</legend>
+        <label class="choice"><input type="radio" name="tones" value="1000,2000"><span><b>1–2 kHz</b><br><small>Default</small></span></label>
+        <label class="choice"><input type="radio" name="tones" value="1500,2500"><span><b>1.5–2.5 kHz</b><br><small>If something hums near 1 or 2 kHz</small></span></label>
+        <label class="choice"><input type="radio" name="tones" value="2000,3000"><span><b>2–3 kHz</b><br><small>Try if voices or low-pitched noise interfere</small></span></label>
+        <p class="hint">Fastest always uses 0.9–3.15 kHz.</p>
       </fieldset>
       <p class="form-error" id="settings-error" hidden></p>
       <div class="actions end">

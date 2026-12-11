@@ -1,10 +1,21 @@
 // Streaming frame decoder: port of receiver_engine.py.
 // feed() accepts audio blocks of any size and returns events:
 //   {kind: "preamble" | "packet" | "crc_error" | "sync_failed" | "header_error",
-//    time, packet?, chirpScore, purity, confidence, detail}
+//    time, packet?, chirpScore, purity, confidence, corrected, detail}
 import { BandPass, SampleBuffer } from "./dsp.js";
 import { ChirpDetector, Demodulator, symbolsForBytes, symbolsToBytes } from "./modem.js";
-import { CRCError, HEADER_SIZE, decodePacket, parseHeader } from "./packet.js";
+import { CRCError, HEADER_CODED_SIZE, decodeBody, decodeHeader } from "./packet.js";
+
+/** Per-byte reliability: the confidence of the weakest symbol in each byte. */
+export function byteReliability(conf, bitsPerSymbol) {
+  const per = 8 / bitsPerSymbol, out = new Float64Array(conf.length / per);
+  for (let i = 0; i < out.length; i++) {
+    let m = Infinity;
+    for (let j = 0; j < per; j++) m = Math.min(m, conf[i * per + j]);
+    out[i] = m;
+  }
+  return out;
+}
 
 export class StreamDecoder {
   constructor(cfg) {
@@ -54,7 +65,7 @@ export class StreamDecoder {
   search() {
     const { detection, resume } = this.detector.find(this.buf.view(), this.cfg.detectionThreshold);
     if (!detection) { this.dropUntil(this.bufStart + resume); return false; }
-    this.pending = { chirpIndex: this.bufStart + detection.index, chirpScore: detection.score, acq: null, frameBytes: null, announced: false };
+    this.pending = { chirpIndex: this.bufStart + detection.index, chirpScore: detection.score, acq: null, header: null, headerFixed: 0, headerConf: null, announced: false };
     return true;
   }
 
@@ -73,30 +84,34 @@ export class StreamDecoder {
     }
     const acq = p.acq, dataStart = acq.dataStart - this.bufStart;
 
-    if (p.frameBytes === null) {
-      const nHdr = symbolsForBytes(HEADER_SIZE, cfg);
+    const k = cfg.bitsPerSymbol, nHdr = symbolsForBytes(HEADER_CODED_SIZE, cfg);
+    if (p.header === null) {
       if (x.length < demod.lastSampleNeeded(dataStart, nHdr)) return false;
-      const { tones } = Demodulator.decide(demod.energies(x, dataStart, nHdr), acq.gains);
+      const { tones, conf } = Demodulator.decide(demod.energies(x, dataStart, nHdr), acq.gains);
       try {
-        p.frameBytes = parseHeader(symbolsToBytes(tones, cfg.bitsPerSymbol)).packetSize;
+        const { header, corrected } = decodeHeader(symbolsToBytes(tones, k), byteReliability(conf, k));
+        Object.assign(p, { header, headerFixed: corrected, headerConf: conf });
       } catch (err) {
         return this.abandon(events, "header_error", err.message, { purity: acq.purity });
       }
     }
 
-    const nSym = symbolsForBytes(p.frameBytes, cfg);
-    if (x.length < demod.lastSampleNeeded(dataStart, nSym)) return false;
-    const { tones, conf } = Demodulator.decide(demod.energies(x, dataStart, nSym), acq.gains);
-    const confidence = conf.reduce((a, b) => a + b, 0) / conf.length;
+    const nBody = symbolsForBytes(p.header.bodyCodedSize, cfg), bodyStart = dataStart + nHdr * sps;
+    if (x.length < demod.lastSampleNeeded(bodyStart, nBody)) return false;
+    const { tones, conf } = Demodulator.decide(demod.energies(x, bodyStart, nBody), acq.gains);
+    let sum = 0;
+    for (const c of p.headerConf) sum += c;
+    for (const c of conf) sum += c;
+    const confidence = sum / (p.headerConf.length + conf.length);
     const common = { purity: acq.purity, confidence, chirpScore: p.chirpScore };
-    let packet;
+    let decoded;
     try {
-      packet = decodePacket(symbolsToBytes(tones, cfg.bitsPerSymbol));
+      decoded = decodeBody(p.header, symbolsToBytes(tones, k), byteReliability(conf, k));
     } catch (err) {
       return this.abandon(events, err instanceof CRCError ? "crc_error" : "header_error", err.message, common);
     }
-    events.push({ kind: "packet", time: this.time(p.chirpIndex), packet, ...common });
-    this.dropUntil(acq.dataStart + nSym * sps);
+    events.push({ kind: "packet", time: this.time(p.chirpIndex), packet: decoded.packet, corrected: p.headerFixed + decoded.corrected, ...common });
+    this.dropUntil(acq.dataStart + (nHdr + nBody) * sps);
     this.pending = null;
     return true;
   }

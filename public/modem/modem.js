@@ -2,7 +2,7 @@
 //
 // Frame on air: | chirp | gap | training tones | sync word | packet bytes |
 import { fft, hann, nextPow2, tukey } from "./dsp.js";
-import { CRC_SIZE, HEADER_SIZE } from "./packet.js";
+import { HEADER_CODED_SIZE, bodyCodedSize } from "./packet.js";
 
 // ------------------------------------------------------------- bits <-> tones
 
@@ -198,13 +198,17 @@ export function frameDuration(cfg, frameBytes) {
 
 export const FRAME_LEAD_IN = 0.10; // silence before each frame
 
-/** Seconds the sender plays for nbytes of data (same packetization as packetize()). */
+/** Seconds one frame occupies in the sender's schedule (lead-in + frame + gap). */
+export function framePlayTime(cfg, payloadLen) {
+  return FRAME_LEAD_IN + frameDuration(cfg, HEADER_CODED_SIZE + bodyCodedSize(payloadLen)) + cfg.interFrameGap;
+}
+
+/** Seconds the sender plays for nbytes of data, first round (same packetization as packetize()). */
 export function estimateAirtime(cfg, nbytes, chunk = 64) {
   const full = Math.floor(nbytes / chunk), rest = nbytes % chunk;
   const payloads = Array(full).fill(chunk);
   if (rest || !full) payloads.push(rest);
-  const sizes = [...payloads.map((p) => HEADER_SIZE + p + CRC_SIZE), HEADER_SIZE + CRC_SIZE];
-  return sizes.reduce((s, size) => s + FRAME_LEAD_IN + frameDuration(cfg, size) + cfg.interFrameGap, 0);
+  return [...payloads, 0].reduce((s, p) => s + framePlayTime(cfg, p), 0);
 }
 
 // ------------------------------------------------------------ demodulator

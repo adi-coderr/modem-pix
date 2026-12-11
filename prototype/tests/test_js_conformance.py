@@ -67,3 +67,21 @@ def test_js_decodes_python_audio_through_a_room(tmp_path, rate):
     write_wav(wav, rx, rate)
     result = json.loads(node(TOOLS / "decode.mjs", wav))
     assert result["complete"] and bytes.fromhex(result["hex"]) == DATA
+
+
+def test_packet_bytes_identical_including_error_correction():
+    from sonicshare.transport import encode_missing
+    rng = np.random.default_rng(4)
+    pkts = [Packet(PacketType.DATA, 0xBEEF, s, 40, rng.integers(0, 256, n, dtype=np.uint8).tobytes())
+            for s, n in enumerate([0, 1, 7, 64, 133, 200])]
+    pkts += [Packet(PacketType.END, 1, 40, 40), Packet(PacketType.ACK, 9, 0, 3),
+             Packet(PacketType.NACK, 9, 0, 1024, encode_missing([3, 700], 1024))]
+    missing = [([], 5), ([1, 3], 16), (list(range(0, 1024, 2)), 1024)]
+    request = {
+        "packets": [dict(type=int(p.ptype), transferId=p.transfer_id, seq=p.seq, total=p.total,
+                         payloadHex=p.payload.hex()) for p in pkts],
+        "missing": missing,
+    }
+    out = json.loads(node(TOOLS / "packets.mjs", json.dumps(request)))
+    assert out["packets"] == [p.encode().hex() for p in pkts]
+    assert out["missing"] == [encode_missing(m, t).hex() for m, t in missing]

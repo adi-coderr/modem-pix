@@ -22,14 +22,14 @@ from scipy.signal import butter, sosfilt, sosfilt_zi
 
 from .config import ModemConfig
 from .modem import Acquisition, Demodulator, symbols_for_bytes, symbols_to_bytes
-from .packet import HEADER_SIZE, MAX_PAYLOAD, CRCError, Packet, PacketError, parse_header
+from .packet import HEADER_CODED_SIZE, CRCError, Header, PacketError, decode_body, decode_header
 from .sync import ChirpDetector
 
 
 class EventKind(str, Enum):
     PREAMBLE = "preamble"  # chirp detected, frame decoding started
-    PACKET = "packet"  # frame decoded, CRC valid
-    CRC_ERROR = "crc_error"  # frame decoded, CRC invalid (corrupted)
+    PACKET = "packet"  # frame decoded (after error correction), CRC valid
+    CRC_ERROR = "crc_error"  # frame decoded but too damaged to repair
     SYNC_FAILED = "sync_failed"  # chirp-like sound but no valid sync word
     HEADER_ERROR = "header_error"  # sync ok but header unusable
 
@@ -42,6 +42,7 @@ class FrameEvent:
     chirp_score: float = 0.0
     purity: float = 0.0  # preamble tone purity, 0..1
     confidence: float = 0.0  # mean per-symbol decision confidence in the frame, 0..1
+    corrected: int = 0  # bytes repaired by error correction
     detail: str = ""
     # Diagnostics: confidence of every packet symbol, and when the first one starts.
     confidences: np.ndarray | None = field(default=None, repr=False)
@@ -53,8 +54,15 @@ class _Pending:
     chirp_index: int  # absolute sample index of the chirp start
     chirp_score: float
     acquisition: Acquisition | None = None
-    frame_bytes: int | None = None  # set once the header is decoded
+    header: Header | None = None  # set once the header codeword is decoded
+    header_fixed: int = 0
+    header_conf: np.ndarray | None = None
     announced: bool = False
+
+
+def byte_reliability(conf: np.ndarray, bits_per_symbol: int) -> list[float]:
+    """Per-byte reliability: the confidence of the weakest symbol in each byte."""
+    return np.asarray(conf).reshape(-1, 8 // bits_per_symbol).min(axis=1).tolist()
 
 
 class StreamDecoder:
@@ -156,39 +164,44 @@ class StreamDecoder:
         acq = p.acquisition
         data_start = self._rel(acq.data_start)
 
-        if p.frame_bytes is None:
-            n_hdr = symbols_for_bytes(HEADER_SIZE, cfg)
+        if p.header is None:
+            n_hdr = symbols_for_bytes(HEADER_CODED_SIZE, cfg)
             if len(self._buf) < demod.last_sample_needed(data_start, n_hdr):
                 return False
-            tones, _ = demod.decide(demod.energies(self._buf, data_start, n_hdr), acq.gains)
+            tones, conf = demod.decide(demod.energies(self._buf, data_start, n_hdr), acq.gains)
             try:
-                header = parse_header(symbols_to_bytes(tones, cfg.bits_per_symbol))
+                p.header, p.header_fixed = decode_header(
+                    symbols_to_bytes(tones, cfg.bits_per_symbol), byte_reliability(conf, cfg.bits_per_symbol)
+                )
             except PacketError as exc:
                 return self._abandon(events, EventKind.HEADER_ERROR, str(exc), purity=acq.purity)
-            if header.payload_len > MAX_PAYLOAD:  # cannot happen with a 1-byte field; kept for safety
-                return self._abandon(events, EventKind.HEADER_ERROR, "payload too long", purity=acq.purity)
-            p.frame_bytes = header.packet_size
+            p.header_conf = conf
 
-        n_sym = symbols_for_bytes(p.frame_bytes, cfg)
-        end = demod.last_sample_needed(data_start, n_sym)
+        n_hdr = symbols_for_bytes(HEADER_CODED_SIZE, cfg)
+        n_body = symbols_for_bytes(p.header.body_coded_size, cfg)
+        body_start = data_start + n_hdr * sps
+        end = demod.last_sample_needed(body_start, n_body)
         if len(self._buf) < end:
             return False
-        tones, conf = demod.decide(demod.energies(self._buf, data_start, n_sym), acq.gains)
-        raw = symbols_to_bytes(tones, cfg.bits_per_symbol)
+        tones, conf = demod.decide(demod.energies(self._buf, body_start, n_body), acq.gains)
+        all_conf = np.concatenate([p.header_conf, conf])
         common = dict(
-            purity=acq.purity, confidence=float(conf.mean()),
-            confidences=conf, data_time=self._time(acq.data_start),
+            purity=acq.purity, confidence=float(all_conf.mean()),
+            confidences=all_conf, data_time=self._time(acq.data_start),
         )
         try:
-            packet = Packet.decode(raw)
+            packet, fixed = decode_body(
+                p.header, symbols_to_bytes(tones, cfg.bits_per_symbol), byte_reliability(conf, cfg.bits_per_symbol)
+            )
         except CRCError:
-            return self._abandon(events, EventKind.CRC_ERROR, "CRC mismatch", **common)
+            return self._abandon(events, EventKind.CRC_ERROR, "too many errors to repair", **common)
         except PacketError as exc:
             return self._abandon(events, EventKind.HEADER_ERROR, str(exc), **common)
 
         events.append(FrameEvent(
-            EventKind.PACKET, self._time(p.chirp_index), packet=packet, chirp_score=p.chirp_score, **common
+            EventKind.PACKET, self._time(p.chirp_index), packet=packet, chirp_score=p.chirp_score,
+            corrected=p.header_fixed + fixed, **common
         ))
-        self._drop_until(int(acq.data_start + n_sym * sps))
+        self._drop_until(int(acq.data_start + (n_hdr + n_body) * sps))
         self._pending = None
         return True

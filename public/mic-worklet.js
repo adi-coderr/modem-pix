@@ -1,5 +1,5 @@
 // AudioWorklet that collects raw microphone samples into fixed-size blocks and
-// hands them to the page, which streams them to the local SonicShare server.
+// hands them to the page, which decodes them.
 class SonicShareCapture extends AudioWorkletProcessor {
   constructor(options) {
     super();

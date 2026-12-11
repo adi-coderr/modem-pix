@@ -1,10 +1,47 @@
-// Byte stream <-> packets (port of transport.py).
-import { MAX_PAYLOAD, PacketType } from "./packet.js";
+// Byte stream <-> packets and the missing-packet report (port of transport.py).
+import { MAX_PAYLOAD, PacketError, PacketType, crc16 } from "./packet.js";
 
 export const DEFAULT_CHUNK = 64;
 
 export function newTransferId() {
   return crypto.getRandomValues(new Uint16Array(1))[0];
+}
+
+/** Transfer id derived from the content: resending the same file continues the transfer. */
+export const transferIdFor = (data) => crc16(data);
+
+/** NACK payload: whichever is shorter of a bitmap (kind 0) or a list of u16 seqs (kind 1). */
+export function encodeMissing(missing, total) {
+  const sorted = [...missing].sort((a, b) => a - b);
+  const list = new Uint8Array(1 + 2 * sorted.length);
+  list[0] = 1;
+  sorted.forEach((s, i) => { list[1 + 2 * i] = s >> 8; list[2 + 2 * i] = s & 0xff; });
+  const bitmap = new Uint8Array(1 + Math.ceil(total / 8));
+  for (const s of sorted) bitmap[1 + (s >> 3)] |= 0x80 >> (s & 7);
+  const best = list.length <= bitmap.length ? list : bitmap;
+  if (best.length > MAX_PAYLOAD) throw new RangeError("missing-packet report does not fit in one packet");
+  return best;
+}
+
+export function decodeMissing(payload, total) {
+  if (!payload.length) throw new PacketError("empty missing-packet report");
+  const body = payload.subarray(1);
+  let out;
+  if (payload[0] === 1 && body.length % 2 === 0) {
+    out = [...new Set(Array.from({ length: body.length / 2 }, (_, i) => (body[2 * i] << 8) | body[2 * i + 1]))].sort((a, b) => a - b);
+  } else if (payload[0] === 0 && body.length === Math.ceil(total / 8)) {
+    out = [];
+    for (let s = 0; s < total; s++) if (body[s >> 3] & (0x80 >> (s & 7))) out.push(s);
+  } else throw new PacketError("malformed missing-packet report");
+  if (out.some((s) => s >= total)) throw new PacketError("missing-packet report names a packet that does not exist");
+  return out;
+}
+
+/** The receiver's answer after an END: ACK, or NACK with the missing list. */
+export function replyPacket(r) {
+  return r.complete
+    ? { type: PacketType.ACK, transferId: r.transferId, seq: 0, total: r.total, payload: new Uint8Array(0) }
+    : { type: PacketType.NACK, transferId: r.transferId, seq: 0, total: r.total, payload: encodeMissing(r.missing, r.total) };
 }
 
 /** Split data into DATA packets followed by one END packet. */
@@ -38,16 +75,19 @@ export class Reassembler {
     this.chunks = new Map();
   }
 
-  /** Returns "new" | "duplicate" | "end" | "ignored" | "inconsistent". */
+  /** Returns "new" | "restarted" | "duplicate" | "end" | "ignored" | "inconsistent". */
   add(p) {
+    if (p.type !== PacketType.DATA && p.type !== PacketType.END) return "ignored"; // e.g. our own NACK heard back
+    let restarted = false;
     if (this.transferId === null) this.transferId = p.transferId;
     else if (p.transferId !== this.transferId) {
-      if (!this.complete) return "ignored";
-      this.reset(p.transferId); // previous transfer finished: start a new one
+      // A different file is being sent: the sender gave up on the previous one.
+      restarted = !this.complete && this.chunks.size > 0;
+      this.reset(p.transferId);
     }
     if (this.total !== null && p.total !== this.total) return "inconsistent";
     this.total = p.total;
-    if (p.type === PacketType.END) { this.endSeen = true; return "end"; }
+    if (p.type === PacketType.END) { this.endSeen = true; return restarted ? "restarted" : "end"; }
     if (p.seq >= p.total) return "inconsistent";
     if (this.chunks.has(p.seq)) {
       if (!sameBytes(this.chunks.get(p.seq), p.payload)) return "inconsistent";
@@ -55,7 +95,7 @@ export class Reassembler {
       return "duplicate";
     }
     this.chunks.set(p.seq, p.payload);
-    return "new";
+    return restarted ? "restarted" : "new";
   }
 
   get received() { return this.chunks.size; }

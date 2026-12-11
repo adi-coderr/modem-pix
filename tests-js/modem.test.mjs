@@ -4,8 +4,9 @@ import test from "node:test";
 
 import { makeConfig, ConfigError } from "../public/modem/config.js";
 import { Modulator, bytesToSymbols, symbolsToBytes, estimateAirtime, FRAME_LEAD_IN, ChirpDetector, makeChirp } from "../public/modem/modem.js";
-import { crc16, encodePacket, decodePacket, CRCError, PacketError, PacketType } from "../public/modem/packet.js";
-import { packetize, Reassembler } from "../public/modem/transport.js";
+import { crc16, encodePacket, decodePacket, CRCError, PacketError, PacketType, HEADER_CODED_SIZE } from "../public/modem/packet.js";
+import { packetize, Reassembler, encodeMissing, decodeMissing, replyPacket, transferIdFor } from "../public/modem/transport.js";
+import { rsEncode, rsDecode, FECError } from "../public/modem/fec.js";
 import { StreamDecoder } from "../public/modem/receiver.js";
 
 const enc = (s) => new TextEncoder().encode(s);
@@ -50,13 +51,51 @@ function receive(cfg, audio, block = 4800) {
 
 test("CRC-16/CCITT-FALSE check value", () => assert.equal(crc16(enc("123456789")), 0x29b1));
 
-test("packet roundtrip and corruption detection", () => {
+test("packet roundtrip, repair and corruption detection", () => {
   const p = { type: PacketType.DATA, transferId: 0xbeef, seq: 7, total: 12, payload: enc("hello world") };
   const raw = encodePacket(p);
   assert.deepEqual(decodePacket(raw), p);
-  raw[10] ^= 1;
+  raw[3] ^= 0x40; raw[10] ^= 1; raw[HEADER_CODED_SIZE + 2] ^= 0xff; // a few bad bytes: repaired
+  assert.deepEqual(decodePacket(raw), p);
+  for (let i = HEADER_CODED_SIZE; i < raw.length; i++) raw[i] ^= 0x5a; // everything wrong: rejected
   assert.throws(() => decodePacket(raw), CRCError);
-  assert.throws(() => encodePacket({ ...p, payload: new Uint8Array(256) }), PacketError);
+  assert.throws(() => encodePacket({ ...p, payload: new Uint8Array(201) }), PacketError);
+});
+
+test("Reed-Solomon: reference vector, errors and erasures", () => {
+  assert.equal(Buffer.from(rsEncode(enc("123456789"), 8).subarray(9)).toString("hex"), "0e38e1207f6ec81f");
+  const msg = Uint8Array.from({ length: 66 }, (_, i) => (i * 29 + 7) & 255);
+  const cw = rsEncode(msg, 18);
+  const bad = Array.from({ length: 16 }, (_, i) => 5 + i * 3);
+  for (const i of bad) cw[i] ^= 0xa5;
+  assert.throws(() => rsDecode(cw, 18), FECError); // 16 errors > 9 correctable...
+  const reliability = Array.from(cw, (_, i) => (bad.includes(i) ? 0.05 : 0.9));
+  assert.deepEqual(rsDecode(cw, 18, reliability).message, msg); // ...but fine once marked unreliable
+});
+
+test("missing-packet report and replies", () => {
+  for (const [missing, total] of [[[], 5], [[1, 3], 16], [Array.from({ length: 512 }, (_, i) => 2 * i), 1024], [[5, 900], 1024]]) {
+    const payload = encodeMissing(missing, total);
+    assert.deepEqual(decodeMissing(payload, total), missing);
+    assert.ok(payload.length <= 1 + Math.min(2 * missing.length, Math.ceil(total / 8)));
+  }
+  const data = new Uint8Array(150), r = new Reassembler(), pk = packetize(data, transferIdFor(data), 64);
+  for (const p of pk) if (p.seq !== 1) r.add(p);
+  const nack = replyPacket(r);
+  assert.equal(nack.type, PacketType.NACK);
+  assert.deepEqual(decodeMissing(nack.payload, nack.total), [1]);
+  assert.equal(r.add(nack), "ignored");
+  r.add(pk[1]);
+  assert.equal(replyPacket(r).type, PacketType.ACK);
+});
+
+test("a different transfer replaces an unfinished one", () => {
+  const r = new Reassembler();
+  const a = packetize(new Uint8Array(100).fill(1), 1, 64), b = packetize(new Uint8Array(100).fill(2), 2, 64);
+  assert.equal(r.add(a[0]), "new");
+  assert.equal(r.add(b[0]), "restarted");
+  r.add(b[1]);
+  assert.ok(r.complete && r.data().every((v) => v === 2));
 });
 
 test("bits <-> tones roundtrip, Gray neighbours differ by one bit", () => {

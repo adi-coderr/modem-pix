@@ -44,6 +44,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--trials", "-n", type=int, default=5, help="trials per scenario (default: 5)")
     p.add_argument("--seed", type=int, default=0, help="random seed (change to get different noise)")
     p.add_argument("--chunk", type=int, default=DEFAULT_CHUNK, help="payload bytes per packet")
+    p.add_argument("--rounds", type=int, default=4,
+                   help="max send rounds: 1 = one pass only; >1 resends missing packets like the app (default: 4)")
     p.add_argument("--sweep", action="store_true", help="success rate vs SNR instead of scenarios")
     p.add_argument("--noise", choices=NOISE_KINDS, default="white", help="noise type for --sweep")
     p.add_argument("--plot", action="store_true", help="save diagnostic figures (needs matplotlib)")
@@ -74,8 +76,8 @@ def fmt_row(r: ScenarioResult) -> str:
     conf = f"{r.mean_confidence:.2f}" if r.mean_confidence == r.mean_confidence else "  - "
     crc = sum(t.crc_errors for t in r.trials)
     sync = sum(t.sync_failures for t in r.trials)
-    return (f"  {mark}  {r.scenario.name:<15} {r.successes:>2}/{n:<2}  {r.packet_error_rate:>6.1%}  "
-            f"{conf:>5}  {crc:>4} {sync:>5}   {r.scenario.description}")
+    return (f"  {mark}  {r.scenario.name:<15} {r.successes:>2}/{n:<2}  {r.first_pass_successes:>2}/{n:<2}  "
+            f"{r.max_rounds_used:>3}  {r.packet_error_rate:>6.1%}  {conf:>5}  {crc:>4} {sync:>5}   {r.scenario.description}")
 
 
 def save_artifacts(args, cfg, result: ScenarioResult) -> None:
@@ -96,11 +98,11 @@ def save_artifacts(args, cfg, result: ScenarioResult) -> None:
 
 def run_suite(args, cfg, data: bytes) -> int:
     scenarios = [SCENARIO_BY_NAME[n] for n in args.scenario] if args.scenario else list(SCENARIOS)
-    print("  result scenario       ok/n  pkt err  conf   crc  sync   description")
+    print("  result scenario       ok/n  1st/n  rnd  pkt err  conf   lost  sync   description")
     results: list[ScenarioResult] = []
     for sc in scenarios:
         r = run_scenario(cfg, data, sc, args.trials, args.chunk, args.seed,
-                         keep_first_audio=args.plot or args.audio)
+                         keep_first_audio=args.plot or args.audio, max_rounds=args.rounds)
         results.append(r)
         print(fmt_row(r), flush=True)
         if args.plot or args.audio:
@@ -109,8 +111,10 @@ def run_suite(args, cfg, data: bytes) -> int:
     core = [r for r in results if r.scenario.core]
     stress = [r for r in results if not r.scenario.core]
     print()
-    print("  ok/n     = trials where the data arrived byte-for-byte (SHA-256 verified)")
-    print("  pkt err  = frames lost or corrupted / frames sent;  conf = mean symbol confidence")
+    print(f"  ok/n     = trials where the data arrived byte-for-byte (SHA-256 verified), within {args.rounds} round(s)")
+    print("  1st/n    = trials complete after the first round, before any resend;  rnd = most rounds used")
+    print("  pkt err  = first-round frames lost or too damaged to repair / frames sent")
+    print("  conf     = mean symbol confidence;  lost = frames beyond repair;  sync = frames not acquired")
     print()
     if not core:
         print(f"Stress scenarios passed: {sum(r.passed for r in stress)}/{len(stress)}")
@@ -130,7 +134,7 @@ def run_suite(args, cfg, data: bytes) -> int:
 def run_sweep(args, cfg, data: bytes) -> int:
     snrs = list(range(20, -25, -3))
     print(f"Success rate vs {args.noise} noise level (living-room acoustics), {args.trials} trials each:")
-    points = snr_sweep(cfg, data, snrs, args.noise, args.trials, args.chunk, args.seed)
+    points = snr_sweep(cfg, data, snrs, args.noise, args.trials, args.chunk, args.seed, args.rounds)
     for snr, r in points:
         bar = "#" * round(20 * r.successes / len(r.trials))
         print(f"  SNR {snr:+4d} dB  {bar:<20} {r.successes}/{len(r.trials)}  "
@@ -153,6 +157,8 @@ def main() -> int:
         return 0
     if args.trials < 1:
         raise SystemExit("error: --trials must be >= 1")
+    if args.rounds < 1:
+        raise SystemExit("error: --rounds must be >= 1")
     cfg = modem_config(args)
     data = load_data(args)
 

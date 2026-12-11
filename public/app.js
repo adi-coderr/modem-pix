@@ -11,9 +11,11 @@ const COPY_SIZES = [
   { key: "small", label: "Small copy", px: 128 },
   { key: "medium", label: "Medium copy", px: 256 },
 ];
-const SPEEDS = { 50: 0.020, 100: 0.010 };
+// Speed = number of tones at 50 baud. In simulation, more tones at 50 baud held up far
+// better than a faster symbol rate (docs/DESIGN.md, "Speed modes").
+const SPEEDS = { reliable: "Reliable", fast: "Fast", fastest: "Fastest" };
 const TONE_PLANS = { "1000,2000": [1000, 2000], "1500,2500": [1500, 2500], "2000,3000": [2000, 3000] };
-const TONE_LABELS = { "1000,2000": "1/2 kHz", "1500,2500": "1.5/2.5 kHz", "2000,3000": "2/3 kHz" };
+const TONE_LABELS = { "1000,2000": "1–2 kHz", "1500,2500": "1.5–2.5 kHz", "2000,3000": "2–3 kHz" };
 const SETTINGS_KEY = "sonicshare.settings";
 
 const ui = {
@@ -35,14 +37,21 @@ const ui = {
 function loadSettings() {
   try {
     const s = JSON.parse(localStorage.getItem(SETTINGS_KEY));
-    if (s && SPEEDS[s.baud] && TONE_PLANS[s.tones]) return s;
+    if (s && SPEEDS[s.speed] && TONE_PLANS[s.tones]) return s;
+    if (s && TONE_PLANS[s.tones]) return { speed: "reliable", tones: s.tones }; // settings from an older version
   } catch { /* ignore */ }
-  return { baud: "50", tones: "1000,2000" };
+  return { speed: "reliable", tones: "1000,2000" };
 }
 
 /** Modem parameters for the current settings (sample rate is added by the audio code). */
 function modemOverrides() {
-  return { symbolDuration: SPEEDS[ui.settings.baud], tones: TONE_PLANS[ui.settings.tones] };
+  const [lo, hi] = TONE_PLANS[ui.settings.tones];
+  const tones = {
+    reliable: [lo, hi],
+    fast: [0, 1, 2, 3].map((i) => lo + (i * (hi - lo)) / 3),
+    fastest: Array.from({ length: 16 }, (_, i) => 900 + 150 * i),
+  }[ui.settings.speed];
+  return { symbolDuration: 0.020, tones };
 }
 
 function estimateConfig() {
@@ -245,18 +254,29 @@ function renderSender() {
     status.textContent = v ? `Ready to send ${fmtBytes(v.bytes.length)} (about ${fmtDuration(v.seconds)}).` : "Choose an image to begin.";
     return;
   }
-  const done = s.state === "done";
-  const pct = setProgress("tx-progress", "tx-progress-wrap", done ? 1 : s.elapsed / s.duration, done);
+  const done = s.state === "done", sendingNow = active && s.phase === "sending";
+  const pct = setProgress("tx-progress", "tx-progress-wrap", done ? 1 : sendingNow ? s.elapsed / s.duration : active && s.phase === "listening" ? 1 : 0, done && s.confirmed);
   $("tx-percent").textContent = `${pct}%`;
-  $("tx-time").textContent = `${fmtClock(s.elapsed)} / ${fmtClock(s.duration)}`;
-  if (active) {
-    status.className = "status";
-    status.textContent = `Transmitting packet ${Math.min(s.framesSent + 1, s.framesTotal)} of ${s.framesTotal}…  ${fmtClock(s.duration - s.elapsed)} left`;
-  } else if (done) {
+  $("tx-time").textContent = sendingNow ? `${fmtClock(s.elapsed)} / ${fmtClock(s.duration)}` : "—";
+  const roundLabel = s.round > 1 ? `Round ${s.round}: ` : "";
+  status.className = "status";
+  if (active && s.phase === "permission") {
+    status.textContent = "Allow the microphone, so the receiver can ask for packets it missed…";
+  } else if (sendingNow) {
+    const resend = s.round > 1 && s.framesTotal > 1 ? `resending packet ${Math.min(s.framesSent + 1, s.framesTotal - 1)} of ${s.framesTotal - 1} the receiver missed`
+      : s.round > 1 ? "asking the receiver what it still needs"
+        : `sending packet ${Math.min(s.framesSent + 1, s.framesTotal)} of ${s.framesTotal}`;
+    status.textContent = `${roundLabel}${resend[0].toUpperCase()}${resend.slice(1)}…  ${fmtClock(s.duration - s.elapsed)} left`;
+  } else if (active && s.phase === "listening") {
+    status.textContent = `Listening for the receiver's reply… ${Math.ceil(s.listenLeft)} s`;
+  } else if (done && s.confirmed) {
     status.className = "status good";
-    status.textContent = "✓ Transmission finished. Check the receiving device.";
+    status.textContent = s.round > 1
+      ? `✓ The receiver confirmed it has everything (after ${s.round - 1} extra round${s.round > 2 ? "s" : ""}).`
+      : "✓ The receiver confirmed it has everything.";
+  } else if (done) {
+    status.textContent = s.note || "Transmission finished. Check the receiving device.";
   } else if (s.state === "cancelled") {
-    status.className = "status";
     status.textContent = "Transmission cancelled.";
   } else {
     status.className = "status bad";
@@ -266,16 +286,18 @@ function renderSender() {
 
 // =============================================================== RECEIVE
 
-const listening = () => ["listening", "receiving"].includes(ui.rxState.state);
+const listening = () => !!ui.rxState.active;
 
 async function startListening() {
   if (sending()) { flashError("Wait for the transmission to finish (or cancel it) before listening."); return; }
+  if (listening()) ui.rx?.stop(); // e.g. "Listen again" while still confirming the last transfer
   clearResult();
   ui.micError = null;
   const rx = new Receiver(modemOverrides(), (s) => { ui.rxState = s; renderReceiver(); renderBanner(); });
   try {
     await rx.start(); // ← the browser shows its microphone permission popup here
     ui.rx = rx;
+    ui.lastRx = rx;
   } catch (err) {
     ui.micError = err.userMessage || err.message;
     renderBanner();
@@ -302,6 +324,7 @@ const RX_TEXT = {
   listening: ["Listening…", "Waiting for a SonicShare signal."],
   receiving: ["Signal detected", "Receiving a packet…"],
   complete: ["✓ Transfer complete", "Everything arrived and passed the integrity checks."],
+  confirming: ["✓ Transfer complete", "Letting the sender know… (you can save the image now)"],
   stopped: ["Stopped", "Press the microphone to listen again."],
   error: ["Microphone problem", "See the message above."],
 };
@@ -326,8 +349,9 @@ function renderReceiver() {
   $("rx-toggle").setAttribute("aria-pressed", String(active));
   $("rx-toggle").setAttribute("aria-label", active ? "Stop listening" : "Start listening");
 
-  let [title, sub] = RX_TEXT[r.state] || [r.state, ""];
+  let [title, sub] = RX_TEXT[r.state === "complete" && active ? "confirming" : r.state] || [r.state, ""];
   if (r.state === "listening" && r.total) sub = `Waiting for the next packet (${r.received} of ${r.total} so far).`;
+  if (r.replying === "nack") [title, sub] = ["Asking for missing packets…", `Telling the sender which ${r.missing.length === 1 ? "packet" : "packets"} to resend.`];
   if (r.state === "listening" && r.listeningFor) sub += `  ${fmtClock(r.listeningFor)}`;
   if (r.state === "complete" && r.data && sniffMime(r.data).startsWith("image/")) title = "✓ Image received";
   $("rx-state").textContent = title;
@@ -338,8 +362,8 @@ function renderReceiver() {
   $("rx-level-text").textContent = active ? `${Math.round(r.levelDb)} dB` : "— dB";
 
   $("st-packets").textContent = r.total ? `${r.received}/${r.total}` : String(r.received);
+  $("st-fixed").textContent = String(r.corrected);
   $("st-crc").textContent = String(r.crcErrors);
-  $("st-missing").textContent = String(r.missing.length);
   $("st-quality").textContent = r.quality == null ? "—" : `${Math.round(r.quality * 100)}%`;
   const pct = setProgress("rx-progress", "rx-progress-wrap", r.total ? r.received / r.total : 0, r.state === "complete");
   $("rx-percent").textContent = `${pct}%`;
@@ -354,7 +378,20 @@ function renderReceiver() {
     el("span", { textContent: ev.text }))) : [el("li", { className: "log-empty", textContent: "Nothing yet." })]));
 
   if (r.data && r.data !== ui.resultShown) showResult(r.data);
+
+  const rec = $("rx-recording");
+  rec.hidden = active || !ui.lastRx || !r.hasRecording;
 }
+
+// A WAV of what the microphone heard lets a failed transfer be analysed afterwards.
+$("rx-recording").addEventListener("click", (e) => {
+  const blob = ui.lastRx?.recordingWav();
+  if (!blob) { e.preventDefault(); return; }
+  const link = e.currentTarget;
+  if (link.href) URL.revokeObjectURL(link.href);
+  link.href = URL.createObjectURL(blob);
+  link.download = `sonicshare-mic-${new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)}.wav`;
+});
 
 async function showResult(data) {
   ui.resultShown = data;
@@ -426,12 +463,14 @@ async function refreshMicPermission() {
 const dialog = $("settings");
 
 function renderSettingsSummary() {
-  $("settings-summary").textContent = `${ui.settings.baud} baud · ${TONE_LABELS[ui.settings.tones]}`;
+  const band = ui.settings.speed === "fastest" ? "0.9–3.15 kHz" : TONE_LABELS[ui.settings.tones];
+  $("settings-summary").textContent = `${SPEEDS[ui.settings.speed]} · ${band}`;
+  $("rate-hint").textContent = String(Math.round(estimateConfig().rawBitRate));
 }
 
 $("open-settings").addEventListener("click", () => {
   const form = $("settings-form");
-  form.baud.value = ui.settings.baud;
+  form.speed.value = ui.settings.speed;
   form.tones.value = ui.settings.tones;
   $("settings-error").hidden = true;
   dialog.showModal();
@@ -445,7 +484,7 @@ $("settings-form").addEventListener("submit", (e) => {
     $("settings-error").hidden = false;
     return;
   }
-  ui.settings = { baud: e.target.baud.value, tones: e.target.tones.value };
+  ui.settings = { speed: e.target.speed.value, tones: e.target.tones.value };
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(ui.settings));
   renderSettingsSummary();
   dialog.close();
@@ -456,7 +495,6 @@ $("settings-form").addEventListener("submit", (e) => {
 
 setMode(location.hash === "#receive" ? "receive" : "send");
 renderSettingsSummary();
-$("rate-hint").textContent = String(Math.round(estimateConfig().rawBitRate));
 renderSender();
 renderReceiver();
 refreshMicPermission();

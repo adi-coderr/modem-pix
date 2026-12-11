@@ -97,17 +97,27 @@ def test_noise_only_produces_no_packets():
     assert not [e for e in events if e.kind == EventKind.PACKET]
 
 
-def jam_first_payload(cfg, audio):
-    """Replace 0.5 s inside the first frame's payload with a loud 1 kHz tone.
+def jam_first_payload(cfg, audio, seconds=3.0):
+    """Replace ``seconds`` inside the first frame's payload with a loud 1 kHz tone.
 
     (Broadband noise is not enough: the band-pass filter and the narrow tone
     detectors reject most of it. An in-band interferer forces bit errors.)
     """
     audio = np.array(audio, dtype=np.float64)
     start = int((0.3 + 0.12 + 0.03 + 3.0) * cfg.sample_rate)  # lead-in, chirp, gap, ~3 s in
-    n = cfg.sample_rate // 2
+    n = int(cfg.sample_rate * seconds)
     audio[start : start + n] = 2.0 * np.sin(2 * np.pi * 1000 * np.arange(n) / cfg.sample_rate)
     return audio
+
+
+def test_short_burst_is_repaired_by_error_correction():
+    cfg = ModemConfig()
+    data = os.urandom(150)
+    audio = jam_first_payload(cfg, transmit(cfg, data, channel=CLEAN), seconds=0.5)
+    r, events = receive(cfg, audio)
+    assert r.complete and r.data() == data
+    first = next(e for e in events if e.kind == EventKind.PACKET)
+    assert first.packet.seq == 0 and first.corrected >= 3  # 25 jammed symbols ~ 3-4 bytes
 
 
 def test_corrupted_frame_reported_and_next_frame_still_decoded():

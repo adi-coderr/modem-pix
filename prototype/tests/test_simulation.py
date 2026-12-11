@@ -1,6 +1,6 @@
 """The simulator itself: channel options work and the core scenarios pass."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pytest
@@ -42,3 +42,25 @@ def test_on_tone_interference_is_detected_not_silently_wrong():
         channel = replace(SCENARIO_BY_NAME["whine-on-tone"].channel, seed=seed)
         trial = run_trial(ModemConfig(), DATA, channel)
         assert trial.exact or trial.missing
+
+
+@dataclass
+class _LoseFirstRoundPacket(ChannelModel):
+    """Clean room, except the first round's second packet is wiped out."""
+
+    def apply(self, x, sample_rate):
+        y = super().apply(x, sample_rate)
+        if self.seed == 0:  # resend rounds use other seeds
+            y = y.copy()
+            y[int(18 * sample_rate): int(26 * sample_rate)] = 0.0
+        return y
+
+
+def test_resend_rounds_recover_a_lost_packet():
+    cfg = ModemConfig()
+    data = bytes(range(150))
+    channel = _LoseFirstRoundPacket(gain=0.5, snr_db=None, echoes=(), tilt_hz=None, seed=0)
+    one = run_trial(cfg, data, channel, max_rounds=1)
+    assert not one.exact and one.missing == [1]
+    more = run_trial(cfg, data, channel, max_rounds=3)
+    assert more.exact and not more.first_pass_exact and more.rounds == 2

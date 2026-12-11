@@ -17,7 +17,7 @@ from pathlib import Path
 from sonicshare.audio_io import AudioError, Player, write_wav
 from sonicshare.cli_common import add_modem_args, modem_config
 from sonicshare.modem import Modulator
-from sonicshare.transport import DEFAULT_CHUNK, new_transfer_id, packetize
+from sonicshare.transport import DEFAULT_CHUNK, packetize, transfer_id_for
 
 
 def parse_args() -> argparse.Namespace:
@@ -48,7 +48,7 @@ def main() -> int:
         return 1
 
     cfg = modem_config(args)
-    transfer_id = new_transfer_id()
+    transfer_id = transfer_id_for(data)
     try:
         packets = packetize(data, transfer_id, args.chunk)
     except ValueError as exc:

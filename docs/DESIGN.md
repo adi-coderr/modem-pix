@@ -5,15 +5,16 @@
 Sending an image phone-to-phone over audible sound is feasible. It is also slow, and
 **throughput is the constraint that shapes every other decision**.
 
-Air time for 64-byte packets, computed from the modulator's actual output (these are
-calculations, not field measurements):
+Air time of the first round for 64-byte packets, including the Reed-Solomon parity
+(protocol v2, about 35% more bytes on air than v1), computed with the app's own
+`estimateAirtime`. These are calculations, not field measurements; resend rounds add
+to them:
 
-| Modem                      | 1 KB      | 10 KB      | effective rate |
-|----------------------------|-----------|------------|----------------|
-| BFSK 1/2 kHz, 50 baud      | 3.4 min   | 33.2 min   | ~40 bit/s      |
-| BFSK, 100 baud             | 1.7 min   | 17.1 min   | ~77 bit/s      |
-| 4-FSK, 50 baud             | 1.8 min   | 17.8 min   | ~74 bit/s      |
-| 16-FSK (150 Hz spacing), 50 baud | 1.0 min | 9.8 min | ~134 bit/s     |
+| App speed mode                              | 1 KB    | 10 KB    | effective rate |
+|---------------------------------------------|---------|----------|----------------|
+| Reliable: 2 tones (1/2 kHz), 50 baud         | 4.6 min | 45.4 min | ~30 bit/s      |
+| Fast: 4 tones (1–2 kHz), 50 baud             | 2.4 min | 24.0 min | ~57 bit/s      |
+| Fastest: 16 tones (0.9–3.15 kHz), 50 baud    | 1.6 min | 15.7 min | ~87 bit/s      |
 
 A typical phone photo (2–5 MB) is out of reach at these rates. To be practical, the
 app must send **small images**: thumbnails, or images re-encoded to roughly 2–15 KB.
@@ -30,11 +31,11 @@ The tension with the "byte-for-byte identical" requirement is handled like this:
 |---|---|---|
 | Multipath / room reverb | Echo of the previous symbol overlaps the next (ISI) | Detector skips the first 20% of each symbol; silence after the chirp; per-packet gaps; symbol length configurable |
 | Speaker/mic frequency response (phone speakers are weak below ~500 Hz and uneven above) | One tone arrives much quieter than the other | Training tones measure per-tone gain on every frame; tones are configurable |
-| Clock mismatch between phones (tens of ppm) | Symbol timing drifts over long transmissions | Every packet has its own chirp preamble and timing search; packets stay short (≤ ~13 s) |
+| Clock mismatch between phones (tens of ppm) | Symbol timing drifts over long transmissions | Every packet has its own chirp preamble and timing search; packets stay short (≤ ~17 s at 50 baud, which tolerates about ±600 ppm) |
 | Different sample rates (44.1 vs 48 kHz) | None, if timing is defined in seconds | Protocol is specified in seconds and Hz; each side uses its own rate |
-| Background noise, speech (300–3400 Hz overlaps the tones) | Bit errors, false detections | Band-pass filter, chirp matched filter (~24 dB processing gain), energy-normalised detection threshold, CRC-16 per packet |
+| Background noise, speech (300–3400 Hz overlaps the tones) | Bit errors, false detections | Band-pass filter, chirp matched filter (~24 dB processing gain), energy-normalised detection threshold, Reed-Solomon repair of bad bytes, CRC-16 per packet |
 | Android audio processing (AGC, noise suppression, echo cancellation) | Can suppress or distort steady tones | Record with `AudioSource.UNPROCESSED` where supported, else `VOICE_RECOGNITION` (Phase 4) |
-| One-way link | No acknowledgements, so lost packets can't be requested | Receiver reports exact missing sequence numbers; sender can repeat; a NACK packet type is reserved for a two-way mode |
+| Lost packets | One unrepairable packet used to ruin the whole transfer | Receiver replies over sound (ACK / NACK with the missing list); the sender resends only those packets (section 4) |
 | Loudness | Audible and annoying; volume limits range | Volume configurable; moving to higher bands (e.g. 4–8 kHz) is a config change |
 
 ## 3. Recommended protocol
@@ -46,9 +47,9 @@ Why FSK rather than PSK/QAM/OFDM: non-coherent FSK needs no carrier-phase or
 channel-phase tracking. That makes it tolerant of the phase distortion and fading
 of a speaker → room → mic path, and easy to port and debug. The code is generic M-FSK,
 so moving to 4- or 16-FSK is a configuration change once real-device tests show how
-much frequency room the hardware gives. Beyond ~150 bit/s the next steps are
-multi-carrier (several FSK channels in parallel) and forward error correction
-(Reed–Solomon), which are left for later phases.
+much frequency room the hardware gives. Every frame carries Reed-Solomon parity
+(protocol v2). Beyond ~150 bit/s the next step is multi-carrier (several FSK
+channels in parallel).
 
 Why a chirp preamble: a linear sweep correlates sharply with itself (sub-millisecond
 timing), gives strong processing gain, and doesn't look like speech or a steady tone.
@@ -58,7 +59,7 @@ independent of volume and distance.
 Frame on air (details in [PROTOCOL.md](PROTOCOL.md)):
 
 ```
-| chirp 120 ms | gap 30 ms | training: each tone x4 | sync word 0x2DD4 | header 8 B | payload ≤255 B | CRC-16 |
+| chirp 120 ms | gap 30 ms | training: each tone x4 | sync word 0x2DD4 | header 8 B + 8 parity | payload ≤200 B + CRC-16 + ~25% parity |
 ```
 
 ## 4. How sender and receiver communicate
@@ -70,12 +71,36 @@ Frame on air (details in [PROTOCOL.md](PROTOCOL.md)):
    * **Acquire**: try timing offsets of ±¼ symbol around the expected first training
      symbol. Keep the offset where the known training+sync tones are purest, and
      require the sync word (≤1 bit error). Training tones give per-tone gains.
-   * **Header**: decode 8 bytes and learn the payload length.
-   * **Frame**: decode the rest and check the CRC → a PACKET event or a CRC_ERROR event.
+   * **Header**: decode the 16-byte header codeword, repair it, learn the payload length.
+   * **Frame**: decode the body codeword, repair up to ~1 bad byte in 8 (twice that
+     when the weakest symbols are marked as erasures), check the CRC → a PACKET
+     event or a CRC_ERROR event.
      On any failure, resume searching just after the chirp, so a corrupted
      length field can't make the receiver skip the next frame.
 3. **Reassembler**: stores packets by sequence number, ignores duplicates, and reports
    missing ones once the END packet arrives. It finishes when every DATA packet is present.
+4. **Replies**: after each END the receiver answers over sound, ACK or NACK with the
+   missing list, and the sender resends only those packets, round after round
+   (timings in [PROTOCOL.md](PROTOCOL.md#retransmission)).
+
+### Why error correction and replies (simulation evidence)
+
+The simulator (`prototype/simulate.py`, 4 trials per cell, 1000 random bytes) gave these
+first-round packet loss rates. Simulation, not field measurements:
+
+| Setting | Noisy café, before → after RS | 3 m away, before → after RS | People talking, before → after RS |
+|---|---|---|---|
+| 2 tones, 50 baud (Reliable) | 44% → 0% | 0% → 0% | 0% → 0% |
+| 4 tones 1000–2500 Hz, 50 baud | 62% → 1% | 47% → 0% | 0% → 0% |
+| 4 tones 1000–2000 Hz, 50 baud (Fast) | n/a → 24% | n/a → 24% | n/a → 0% |
+| 2 tones, 100 baud | 97% → 79% | 78% → 35% | 26% → 0% |
+| 16 tones, 50 baud (Fastest) | 100% → 66% | 91% → 22% | 31% → 0% |
+
+Without error correction, any single wrong bit loses a whole packet. With it, the
+default mode lost no packets in these scenarios. More tones at 50 baud held up much
+better than a faster symbol rate, so the app's speed options add tones and keep
+50 baud. Whatever remains (bursts, the 24% above) is recovered by the replies; the
+simulator models resend rounds (`--rounds`, default 4).
 
 ## 5. Web app (browser modem, deployable on Vercel)
 
@@ -129,6 +154,6 @@ browser. The server, Vercel or the local `prototype/app.py`, only hands out stat
 |---|---|---|
 | 1 ✅ code, ⏳ device test | Modem, framing, CRC, streaming receiver, sender.py / receiver.py, simulation, tests | Short message decoded correctly between two physical devices |
 | 2 | START/metadata packet (size, filename, SHA-256), image read/save, optional shrink | Received image's SHA-256 equals the original's, over the air |
-| 3 | Missing-packet report, repeat rounds / carousel, tuning of noise thresholds and symbol timing from real recordings, NACK design | Measured packet error rate and success rate at several distances and noise levels |
+| 3 ✅ code, ⏳ device test | Reed-Solomon FEC, ACK/NACK replies and resend rounds (done); tuning from real recordings (the app can save what its mic heard) | Measured packet error rate and success rate at several distances and noise levels |
 | 4 | Kotlin core port + conformance tests, Compose UI (sender/receiver modes), permissions | Phone → phone transfer of a small image |
 | 5 | Measurement campaign (distance, volume, noise, devices), tuning, optional faster modes | Documented, measured results |
