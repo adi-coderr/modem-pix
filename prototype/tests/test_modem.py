@@ -18,12 +18,12 @@ def test_symbol_mapping_roundtrip(k):
 
 
 def test_gray_code_adjacent_tones_differ_by_one_bit():
-    # Binary values 0..15 map to tone indices; neighbouring tones must decode to
-    # values that differ in exactly one bit.
-    tones = bytes_to_symbols(bytes(range(0, 256, 17)), 4)  # 0x00,0x11,... -> pairs of nibbles
-    inverse = {int(t): v for v, t in zip(range(16), bytes_to_symbols(bytes([v * 17 for v in range(16)]), 4)[::2])}
+    # Confusing a tone with its neighbour (the likeliest M-FSK error) must cost one bit.
+    tone_of = {v: int(bytes_to_symbols(bytes([v << 4]), 4)[0]) for v in range(16)}
+    value_of = {t: v for v, t in tone_of.items()}
+    assert sorted(value_of) == list(range(16))
     for t in range(15):
-        assert bin(inverse[t] ^ inverse[t + 1]).count("1") == 1
+        assert bin(value_of[t] ^ value_of[t + 1]).count("1") == 1
 
 
 def test_bfsk_mapping_is_plain():
@@ -54,7 +54,7 @@ def test_waveform_is_bounded_and_sized():
 def test_clean_demodulation(rate):
     cfg = ModemConfig(sample_rate=rate)
     data = os.urandom(32)
-    wave = Modulator(cfg).frame_waveform(data)
+    wave = np.concatenate([Modulator(cfg).frame_waveform(data), np.zeros(2000)])
     demod = Demodulator(cfg)
     acq = demod.acquire(wave, cfg.chirp_samples + cfg.gap_samples)
     assert acq is not None and acq.sync_errors == 0 and acq.purity > 0.99
@@ -64,22 +64,23 @@ def test_clean_demodulation(rate):
 
 
 def test_gain_equalisation_handles_unbalanced_speaker():
-    # Received 0-tone 20 dB weaker than the 1-tone, plus a strong echo of the
-    # previous symbol: without per-tone gains the echo of a '1' would beat a '0'.
+    # Received 1 kHz tone ~20 dB weaker than the 2 kHz tone, plus a strong echo:
+    # the training sequence must measure that imbalance and decoding must survive it.
     cfg = ModemConfig()
     data = os.urandom(32)
     wave = Modulator(cfg).frame_waveform(data).astype(np.float64)
     from scipy.signal import butter, sosfilt
-    tilted = sosfilt(butter(2, 1800, "highpass", fs=cfg.sample_rate, output="sos"), wave)
+    tilted = sosfilt(butter(4, 1900, "highpass", fs=cfg.sample_rate, output="sos"), wave)
     echo = np.zeros_like(tilted)
     d = int(0.012 * cfg.sample_rate)
     echo[d:] = 0.6 * tilted[:-d]
-    rx = tilted + echo
+    rx = np.concatenate([tilted + echo, np.zeros(2000)])  # room for timing offsets
     demod = Demodulator(cfg)
     acq = demod.acquire(rx, cfg.chirp_samples + cfg.gap_samples)
     assert acq is not None
     assert acq.gains[1] / acq.gains[0] > 10
-    tones, _ = demod.decide(demod.energies(rx, acq.data_start, 256), acq.gains)
+    energies = demod.energies(rx, acq.data_start, 256)
+    tones, _ = demod.decide(energies, acq.gains)
     assert symbols_to_bytes(tones, 1) == data
 
 
@@ -90,7 +91,7 @@ def test_chirp_detection_position_and_noise_rejection():
     noise = 0.01 * rng.standard_normal(cfg.sample_rate)
     x = noise.copy()
     pos = 12_345
-    x[pos : pos + cfg.chirp_samples] += 0.05 * make_chirp(cfg)  # chirp 6 dB below... above noise RMS*5
+    x[pos : pos + cfg.chirp_samples] += 0.05 * make_chirp(cfg)  # chirp RMS ~3.5x noise RMS
     found, _ = det.find(x, cfg.detection_threshold)
     assert found is not None and abs(found.index - pos) <= 2
     assert det.find(noise, cfg.detection_threshold)[0] is None

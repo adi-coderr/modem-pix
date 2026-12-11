@@ -1,0 +1,99 @@
+# SonicShare design notes
+
+## 1. Feasibility
+
+Sending an image phone-to-phone over audible sound is feasible. It is also slow, and
+**throughput is the constraint that shapes every other decision**.
+
+Air time for 64-byte packets, computed from the modulator's actual output (these are
+calculations, not field measurements):
+
+| Modem                      | 1 KB      | 10 KB      | effective rate |
+|----------------------------|-----------|------------|----------------|
+| BFSK 1/2 kHz, 50 baud      | 3.4 min   | 33.2 min   | ~40 bit/s      |
+| BFSK, 100 baud             | 1.7 min   | 17.1 min   | ~77 bit/s      |
+| 4-FSK, 50 baud             | 1.8 min   | 17.8 min   | ~74 bit/s      |
+| 16-FSK (150 Hz spacing), 50 baud | 1.0 min | 9.8 min | ~134 bit/s     |
+
+A typical phone photo (2–5 MB) is out of reach at these rates. To be practical, the
+app must send **small images**: thumbnails, or images re-encoded to roughly 2–15 KB.
+The tension with the "byte-for-byte identical" requirement is handled like this:
+
+* The protocol always carries the exact bytes it is given; the receiver verifies them
+  with per-packet CRC-16 and a whole-file SHA-256 (Phase 2).
+* The app offers two options: send the original file unchanged (exact, slow), or
+  shrink it first (much faster, and the receiver gets the shrunken file's exact bytes).
+
+## 2. Technical limitations and how the design responds
+
+| Problem | Effect | Mitigation in this design |
+|---|---|---|
+| Multipath / room reverb | Echo of the previous symbol overlaps the next (ISI) | Detector skips the first 20% of each symbol; silence after the chirp; per-packet gaps; symbol length configurable |
+| Speaker/mic frequency response (phone speakers are weak below ~500 Hz and uneven above) | One tone arrives much quieter than the other | Training tones measure per-tone gain on every frame; tones are configurable |
+| Clock mismatch between phones (tens of ppm) | Symbol timing drifts over long transmissions | Every packet has its own chirp preamble and timing search; packets stay short (≤ ~13 s) |
+| Different sample rates (44.1 vs 48 kHz) | None, if timing is defined in seconds | Protocol is specified in seconds and Hz; each side uses its own rate |
+| Background noise, speech (300–3400 Hz overlaps the tones) | Bit errors, false detections | Band-pass filter, chirp matched filter (~24 dB processing gain), energy-normalised detection threshold, CRC-16 per packet |
+| Android audio processing (AGC, noise suppression, echo cancellation) | Can suppress or distort steady tones | Record with `AudioSource.UNPROCESSED` where supported, else `VOICE_RECOGNITION` (Phase 4) |
+| One-way link | No acknowledgements, so lost packets can't be requested | Receiver reports exact missing sequence numbers; sender can repeat; a NACK packet type is reserved for a two-way mode |
+| Loudness | Audible and annoying; volume limits range | Volume configurable; moving to higher bands (e.g. 4–8 kHz) is a config change |
+
+## 3. Recommended protocol
+
+**Non-coherent M-FSK with a chirp preamble, gain-learning training tones, a sync
+word, and a CRC per packet.** Start with BFSK (1 kHz / 2 kHz, 50 baud) as specified.
+
+Why FSK rather than PSK/QAM/OFDM: non-coherent FSK needs no carrier-phase or
+channel-phase tracking. That makes it tolerant of the phase distortion and fading
+of a speaker → room → mic path, and easy to port and debug. The code is generic M-FSK,
+so moving to 4- or 16-FSK is a configuration change once real-device tests show how
+much frequency room the hardware gives. Beyond ~150 bit/s the next steps are
+multi-carrier (several FSK channels in parallel) and forward error correction
+(Reed–Solomon), which are left for later phases.
+
+Why a chirp preamble: a linear sweep correlates sharply with itself (sub-millisecond
+timing), gives strong processing gain, and doesn't look like speech or a steady tone.
+Normalising the correlation by local energy makes the detection threshold
+independent of volume and distance.
+
+Frame on air (details in [PROTOCOL.md](PROTOCOL.md)):
+
+```
+| chirp 120 ms | gap 30 ms | training: each tone x4 | sync word 0x2DD4 | header 8 B | payload ≤255 B | CRC-16 |
+```
+
+## 4. How sender and receiver communicate
+
+1. **Sender**: bytes → packets (header + payload + CRC) → one frame per packet → audio.
+   It plays the whole transmission continuously, with 250 ms of silence between frames.
+2. **Receiver**: audio blocks → band-pass filter → buffer. In SEARCHING state the
+   chirp matched filter scans the buffer. When it finds a chirp:
+   * **Acquire**: try timing offsets of ±¼ symbol around the expected first training
+     symbol. Keep the offset where the known training+sync tones are purest, and
+     require the sync word (≤1 bit error). Training tones give per-tone gains.
+   * **Header**: decode 8 bytes and learn the payload length.
+   * **Frame**: decode the rest and check the CRC → a PACKET event or a CRC_ERROR event.
+     On any failure, resume searching just after the chirp, so a corrupted
+     length field can't make the receiver skip the next frame.
+3. **Reassembler**: stores packets by sequence number, ignores duplicates, and reports
+   missing ones once the END packet arrives. It finishes when every DATA packet is present.
+
+## 5. Android architecture (Phase 4 recommendation)
+
+* **Kotlin + Jetpack Compose** for the app. **AudioTrack** (PCM float, 48 kHz) to play,
+  **AudioRecord** (`UNPROCESSED` / `VOICE_RECOGNITION`, 48 kHz, mono) to record.
+* **Port the core to Kotlin; don't embed Python.** Embedding Python (e.g. Chaquopy + NumPy)
+  adds tens of MB and an extra runtime on the real-time audio path. The DSP here is
+  small: a chirp correlator (one FFT), a single-bin DFT per tone, a CRC, and a state machine.
+* **The Python prototype is the reference implementation.** Golden WAV files plus
+  expected bytes become cross-language conformance tests: Kotlin must decode
+  Python-generated WAVs, and Python must decode Kotlin-generated ones.
+
+## 6. Implementation plan
+
+| Phase | Scope | Exit criterion |
+|---|---|---|
+| 1 ✅ code, ⏳ device test | Modem, framing, CRC, streaming receiver, sender.py / receiver.py, simulation, tests | Short message decoded correctly between two physical devices |
+| 2 | START/metadata packet (size, filename, SHA-256), image read/save, optional shrink | Received image's SHA-256 equals the original's, over the air |
+| 3 | Missing-packet report, repeat rounds / carousel, tuning of noise thresholds and symbol timing from real recordings, NACK design | Measured packet error rate and success rate at several distances and noise levels |
+| 4 | Kotlin core port + conformance tests, Compose UI (sender/receiver modes), permissions | Phone → phone transfer of a small image |
+| 5 | Measurement campaign (distance, volume, noise, devices), tuning, optional faster modes | Documented, measured results |

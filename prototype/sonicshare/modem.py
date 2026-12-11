@@ -23,22 +23,29 @@ from .sync import make_chirp
 # --------------------------------------------------------------------------- bits
 
 
+def _gray_decode(g: np.ndarray) -> np.ndarray:
+    """Inverse of gray(t) = t ^ (t >> 1)."""
+    t = np.asarray(g, dtype=np.int64).copy()
+    shift = t >> 1
+    while shift.any():
+        t ^= shift
+        shift >>= 1
+    return t
+
+
 def bytes_to_symbols(data: bytes, bits_per_symbol: int) -> np.ndarray:
     """Bytes -> tone indices (Gray coded)."""
     bits = np.unpackbits(np.frombuffer(bytes(data), dtype=np.uint8))
     groups = bits.reshape(-1, bits_per_symbol).astype(np.int64)
     weights = 1 << np.arange(bits_per_symbol - 1, -1, -1)
     values = groups @ weights
-    return values ^ (values >> 1)  # binary -> Gray
+    return _gray_decode(values)  # tone index t carries value gray(t)
 
 
 def symbols_to_bytes(tones: np.ndarray, bits_per_symbol: int) -> bytes:
     """Tone indices (Gray coded) -> bytes. Inverse of :func:`bytes_to_symbols`."""
-    values = np.asarray(tones, dtype=np.int64).copy()
-    shift = values >> 1
-    while shift.any():  # Gray -> binary
-        values ^= shift
-        shift >>= 1
+    tones = np.asarray(tones, dtype=np.int64)
+    values = tones ^ (tones >> 1)  # neighbouring tones differ in exactly one bit
     bits = (values[:, None] >> np.arange(bits_per_symbol - 1, -1, -1)) & 1
     return np.packbits(bits.reshape(-1).astype(np.uint8)).tobytes()
 

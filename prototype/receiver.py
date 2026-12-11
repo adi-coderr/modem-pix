@@ -123,12 +123,21 @@ def run_live(args: argparse.Namespace, session: Session) -> int:
     print(f"Listening at {cfg.sample_rate} Hz for {cfg.num_tones}-FSK "
           f"{', '.join(f'{t:g}' for t in cfg.tones)} Hz, {cfg.baud:g} baud. Ctrl+C to stop.")
     start = time.monotonic()
+    silent_samples, warned = 0, False
     try:
         with Microphone(cfg.sample_rate, args.device) as mic:
             while not session.done and time.monotonic() - start < args.timeout:
                 block = mic.read(timeout=1.0)
                 if block is None:
                     continue
+                # A real microphone always has some noise. Exact zeros mean the OS is
+                # blocking access (macOS does this silently when permission is denied).
+                silent_samples = silent_samples + len(block) if not np.any(block) else 0
+                if silent_samples > 2 * cfg.sample_rate and not warned:
+                    warned = True
+                    print("\nwarning: the microphone is returning pure digital silence. Check that this "
+                          "app has microphone permission (macOS: System Settings > Privacy & Security > "
+                          "Microphone) and that the right --device is selected.")
                 if args.record:
                     recorded.append(block)
                 for ev in decoder.feed(block):
