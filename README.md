@@ -299,8 +299,9 @@ WAV-file round trip.
 * **Not yet validated between two physical devices.** All passing results so far are
   from simulation, WAV round trips, and browser tests in which the two sides are
   connected through a simulated room (Web Audio), not real speakers and microphones.
-* **Slow**: about 30 bit/s effective in Reliable mode (1 KB ≈ 4.6 min for the first
-  round), about 57 bit/s in Fast mode (1 KB ≈ 2.4 min). Error correction costs about
+* **Slow**: about 34 bit/s effective in Reliable mode (1 KB ≈ 4.1 min for the first
+  round), about 66 bit/s in Fast mode (1 KB ≈ 2.1 min). Small copies are sent as
+  WebP when that is smaller than JPEG (it was 30–44% smaller in testing). Error correction costs about
   35% extra air time; in simulation it removed most lost packets (see
   [docs/DESIGN.md](docs/DESIGN.md#why-error-correction-and-replies-simulation-evidence)).
 * Resending needs both phones to hear each other. If the sender can't use its

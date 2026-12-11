@@ -72,8 +72,8 @@ SCENARIOS: tuple[Scenario, ...] = (
              ChannelModel(gain=0.2, snr_db=20, noise_kind="pink", reverb_t60=0.3, interferer_hz=2000,
                           interferer_db=0.0, drift_ppm=50), core=False),
     # Timing is re-acquired per frame, so drift only accumulates within one frame:
-    # a 16.6 s frame (64-byte payload with error-correction parity, 50 baud) tolerates
-    # roughly +/-600 ppm (half a symbol of slip). Real
+    # a 29 s frame (128-byte payload with error-correction parity, 50 baud) tolerates
+    # roughly +/-350 ppm (half a symbol of slip). Real
     # phone clocks are within ~50 ppm; 2000 ppm is deliberately past the limit.
     Scenario("extreme-drift", "Extreme clock mismatch (2000 ppm), far beyond real hardware",
              ChannelModel(gain=0.3, snr_db=20, drift_ppm=2000), core=False),

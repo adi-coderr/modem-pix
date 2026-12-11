@@ -17,7 +17,7 @@ from enum import Enum
 from .crc import crc16
 from .packet import MAX_PAYLOAD, Packet, PacketError, PacketType
 
-DEFAULT_CHUNK = 64  # payload bytes per packet; ~10 s of air time at 50 bps BFSK
+DEFAULT_CHUNK = 128  # payload bytes per packet; ~28 s of air time at 50 baud BFSK (see docs/DESIGN.md)
 
 
 def new_transfer_id() -> int:

@@ -3,6 +3,7 @@
 // Frame on air: | chirp | gap | training tones | sync word | packet bytes |
 import { fft, hann, nextPow2, tukey } from "./dsp.js";
 import { HEADER_CODED_SIZE, bodyCodedSize } from "./packet.js";
+import { DEFAULT_CHUNK } from "./transport.js";
 
 // ------------------------------------------------------------- bits <-> tones
 
@@ -204,7 +205,7 @@ export function framePlayTime(cfg, payloadLen) {
 }
 
 /** Seconds the sender plays for nbytes of data, first round (same packetization as packetize()). */
-export function estimateAirtime(cfg, nbytes, chunk = 64) {
+export function estimateAirtime(cfg, nbytes, chunk = DEFAULT_CHUNK) {
   const full = Math.floor(nbytes / chunk), rest = nbytes % chunk;
   const payloads = Array(full).fill(chunk);
   if (rest || !full) payloads.push(rest);

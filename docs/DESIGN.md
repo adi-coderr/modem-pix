@@ -5,16 +5,16 @@
 Sending an image phone-to-phone over audible sound is feasible. It is also slow, and
 **throughput is the constraint that shapes every other decision**.
 
-Air time of the first round for 64-byte packets, including the Reed-Solomon parity
+Air time of the first round for 128-byte packets, including the Reed-Solomon parity
 (protocol v2, about 35% more bytes on air than v1), computed with the app's own
 `estimateAirtime`. These are calculations, not field measurements; resend rounds add
 to them:
 
 | App speed mode                              | 1 KB    | 10 KB    | effective rate |
 |---------------------------------------------|---------|----------|----------------|
-| Reliable: 2 tones (1/2 kHz), 50 baud         | 4.6 min | 45.4 min | ~30 bit/s      |
-| Fast: 4 tones (1–2 kHz), 50 baud             | 2.4 min | 24.0 min | ~57 bit/s      |
-| Fastest: 16 tones (0.9–3.15 kHz), 50 baud    | 1.6 min | 15.7 min | ~87 bit/s      |
+| Reliable: 2 tones (1/2 kHz), 50 baud         | 4.1 min | 39.8 min | ~34 bit/s      |
+| Fast: 4 tones (1–2 kHz), 50 baud             | 2.1 min | 20.6 min | ~66 bit/s      |
+| Fastest: 16 tones (0.9–3.15 kHz), 50 baud    | 1.3 min | 12.1 min | ~113 bit/s     |
 
 A typical phone photo (2–5 MB) is out of reach at these rates. To be practical, the
 app must send **small images**: thumbnails, or images re-encoded to roughly 2–15 KB.
@@ -24,6 +24,20 @@ The tension with the "byte-for-byte identical" requirement is handled like this:
   with per-packet CRC-16 and a whole-file SHA-256 (Phase 2).
 * The app offers two options: send the original file unchanged (exact, slow), or
   shrink it first (much faster, and the receiver gets the shrunken file's exact bytes).
+  Shrunken copies are encoded as both WebP and JPEG and the smaller is sent. On a
+  test image in Chrome, at the same quality setting (0.7), WebP was 30–44% smaller
+  (64 px: 742 vs 1064 B; 128 px: 952 vs 1484 B; 256 px: ~1.4 KB vs 2541 B) with no
+  visible loss.
+
+### Packet size
+
+Every frame pays a fixed cost: lead-in, chirp, training tones, sync word and the
+16-byte header codeword, about 3.5 s at 50 baud. Larger packets spread that cost.
+For 1 KB in Reliable mode: 64 B → 4.6 min, **128 B → 4.1 min**, 200 B → 3.9 min. In
+the simulator (4 trials, single round), 128 B passed every scenario that 64 B passed,
+including 200 ppm clock mismatch. 200 B also passed the normal rooms, but lost a frame
+in the noisy café, and a lost 200 B frame costs about 43 s to resend. Longer frames
+also leave less margin for clock drift. The default is therefore 128 B.
 
 ## 2. Technical limitations and how the design responds
 
@@ -31,7 +45,7 @@ The tension with the "byte-for-byte identical" requirement is handled like this:
 |---|---|---|
 | Multipath / room reverb | Echo of the previous symbol overlaps the next (ISI) | Detector skips the first 20% of each symbol; silence after the chirp; per-packet gaps; symbol length configurable |
 | Speaker/mic frequency response (phone speakers are weak below ~500 Hz and uneven above) | One tone arrives much quieter than the other | Training tones measure per-tone gain on every frame; tones are configurable |
-| Clock mismatch between phones (tens of ppm) | Symbol timing drifts over long transmissions | Every packet has its own chirp preamble and timing search; packets stay short (≤ ~17 s at 50 baud, which tolerates about ±600 ppm) |
+| Clock mismatch between phones (tens of ppm) | Symbol timing drifts over long transmissions | Every packet has its own chirp preamble and timing search; packets stay short (≤ ~29 s at 50 baud, which tolerates about ±350 ppm) |
 | Different sample rates (44.1 vs 48 kHz) | None, if timing is defined in seconds | Protocol is specified in seconds and Hz; each side uses its own rate |
 | Background noise, speech (300–3400 Hz overlaps the tones) | Bit errors, false detections | Band-pass filter, chirp matched filter (~24 dB processing gain), energy-normalised detection threshold, Reed-Solomon repair of bad bytes, CRC-16 per packet |
 | Android audio processing (AGC, noise suppression, echo cancellation) | Can suppress or distort steady tones | Record with `AudioSource.UNPROCESSED` where supported, else `VOICE_RECOGNITION` (Phase 4) |

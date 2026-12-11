@@ -1,7 +1,7 @@
 // Byte stream <-> packets and the missing-packet report (port of transport.py).
 import { MAX_PAYLOAD, PacketError, PacketType, crc16 } from "./packet.js";
 
-export const DEFAULT_CHUNK = 64;
+export const DEFAULT_CHUNK = 128; // payload bytes per packet; see docs/DESIGN.md ("Packet size")
 
 export function newTransferId() {
   return crypto.getRandomValues(new Uint16Array(1))[0];

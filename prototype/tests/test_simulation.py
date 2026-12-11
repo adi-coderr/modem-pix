@@ -60,7 +60,7 @@ def test_resend_rounds_recover_a_lost_packet():
     cfg = ModemConfig()
     data = bytes(range(150))
     channel = _LoseFirstRoundPacket(gain=0.5, snr_db=None, echoes=(), tilt_hz=None, seed=0)
-    one = run_trial(cfg, data, channel, max_rounds=1)
+    one = run_trial(cfg, data, channel, chunk=64, max_rounds=1)
     assert not one.exact and one.missing == [1]
-    more = run_trial(cfg, data, channel, max_rounds=3)
+    more = run_trial(cfg, data, channel, chunk=64, max_rounds=3)
     assert more.exact and not more.first_pass_exact and more.rounds == 2

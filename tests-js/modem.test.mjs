@@ -5,7 +5,7 @@ import test from "node:test";
 import { makeConfig, ConfigError } from "../public/modem/config.js";
 import { Modulator, bytesToSymbols, symbolsToBytes, estimateAirtime, FRAME_LEAD_IN, ChirpDetector, makeChirp } from "../public/modem/modem.js";
 import { crc16, encodePacket, decodePacket, CRCError, PacketError, PacketType, HEADER_CODED_SIZE } from "../public/modem/packet.js";
-import { packetize, Reassembler, encodeMissing, decodeMissing, replyPacket, transferIdFor } from "../public/modem/transport.js";
+import { packetize, Reassembler, encodeMissing, decodeMissing, replyPacket, transferIdFor, DEFAULT_CHUNK } from "../public/modem/transport.js";
 import { rsEncode, rsDecode, FECError } from "../public/modem/fec.js";
 import { StreamDecoder } from "../public/modem/receiver.js";
 
@@ -119,7 +119,7 @@ test("air-time estimate matches generated audio", () => {
   const cfg = makeConfig();
   for (const n of [1, 64, 100, 300]) {
     const mod = new Modulator(cfg);
-    const frames = packetize(new Uint8Array(n), 1, 64).map(encodePacket);
+    const frames = packetize(new Uint8Array(n), 1, DEFAULT_CHUNK).map(encodePacket);
     const seconds = frames.reduce((s, f) => s + FRAME_LEAD_IN + mod.frameWaveform(f).length / cfg.sampleRate + cfg.interFrameGap, 0);
     assert.ok(Math.abs(estimateAirtime(cfg, n) - seconds) < 0.01);
   }

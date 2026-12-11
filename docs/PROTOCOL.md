@@ -87,7 +87,7 @@ header codeword   bytes 0…7 of the packet + 8 parity bytes                 (16
 body codeword     payload + CRC (n + 2 bytes) + P(n) parity bytes,  P(n) = max(8, 2·⌈(n + 2) / 8⌉)
 ```
 
-A 64-byte payload is therefore 16 + 66 + 18 = 100 bytes on air. Reference vector: the
+A 128-byte payload (the app's default packet size) is therefore 16 + 130 + 34 = 180 bytes on air. Reference vector: the
 8 parity bytes of the message "123456789" are `0e 38 e1 20 7f 6e c8 1f`.
 
 Receivers decode the header codeword first (it gives `n`, hence the body length),

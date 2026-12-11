@@ -17,6 +17,7 @@ const SPEEDS = { reliable: "Reliable", fast: "Fast", fastest: "Fastest" };
 const TONE_PLANS = { "1000,2000": [1000, 2000], "1500,2500": [1500, 2500], "2000,3000": [2000, 3000] };
 const TONE_LABELS = { "1000,2000": "1–2 kHz", "1500,2500": "1.5–2.5 kHz", "2000,3000": "2–3 kHz" };
 const SETTINGS_KEY = "sonicshare.settings";
+const QUALITY = 0.7; // image quality of the smaller copies (0..1)
 
 const ui = {
   settings: loadSettings(),
@@ -146,12 +147,19 @@ async function makeCopy(bitmap, maxPx) {
   const w = Math.max(1, Math.round(bitmap.width * scale)), h = Math.max(1, Math.round(bitmap.height * scale));
   const canvas = el("canvas", { width: w, height: h });
   const ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#fff"; // JPEG has no transparency: flatten onto white
+  ctx.fillStyle = "#fff"; // flatten transparency onto white (JPEG has none)
   ctx.fillRect(0, 0, w, h);
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(bitmap, 0, 0, w, h);
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.7));
-  return { bytes: new Uint8Array(await blob.arrayBuffer()), w, h };
+  // Every byte costs air time, so encode as WebP and JPEG and keep the smaller.
+  // (A browser that cannot encode WebP returns PNG instead; that is then skipped.)
+  const encode = (type) => new Promise((resolve) => canvas.toBlob(resolve, type, QUALITY));
+  let best = null;
+  for (const type of ["image/webp", "image/jpeg"]) {
+    const blob = await encode(type);
+    if (blob && blob.type === type && (!best || blob.size < best.size)) best = blob;
+  }
+  return { bytes: new Uint8Array(await best.arrayBuffer()), w, h, format: best.type === "image/webp" ? "WebP" : "JPEG" };
 }
 
 async function loadImage(file) {
@@ -175,7 +183,7 @@ async function loadImage(file) {
       if (Math.max(bitmap.width, bitmap.height) <= size.px) continue; // no point upscaling
       const copy = await makeCopy(bitmap, size.px);
       if (copy.bytes.length >= original.length) continue; // not actually smaller
-      variants.push({ key: size.key, title: size.label, sub: `${copy.w} × ${copy.h} px JPEG`, bytes: copy.bytes });
+      variants.push({ key: size.key, title: size.label, sub: `${copy.w} × ${copy.h} px ${copy.format}`, bytes: copy.bytes });
     }
     bitmap.close();
   } catch {
